@@ -134,8 +134,11 @@ class TerminalTests(unittest.TestCase):
         frame = matrix_manager.matrix.frame
         def colors(box):
             return {color for _, color in frame.crop(box).getcolors()} - {(0, 0, 0)}
+        # The Pi uses fractional glyph advances with RAQM. Windows may use whole pixels.
+        advance = config.SCD4_FONT_12.getlength('버')
         for i, color in enumerate(TEXT_COLORS):
-            self.assertEqual(colors((1 + 12*i, 0, 13 + 12*i, 13)), {ImageColor.getrgb(color)})
+            left, right = 1 + round(i * advance), 1 + round((i + 1) * advance)
+            self.assertEqual(colors((left, 0, right, 13)), {ImageColor.getrgb(color)})
         self.assertEqual(colors((0, 13, 224, 26)), {(255, 255, 255), (0, 255, 0)})
         self.assertEqual(colors((0, 26, 224, 39)), {(255, 255, 255)})
 
