@@ -67,6 +67,34 @@ class TerminalTests(unittest.TestCase):
                 buttons.assert_not_called()
                 serial.Serial.assert_not_called()
 
+    @patch('modules.info_manager.monotonic')
+    def test_arrivals_poll_once_per_minute_per_station_even_after_error(self, clock):
+        screen = info_manager.Screen('bus_station_arrival', ('123', '', ''), 5, 3)
+        self.feed.screens = [screen, screen]
+        key = (bus_station.arrivals, '123')
+        self.feed.schedule = dict(info_manager.resources(self.feed.screens))
+        self.feed.due = {k: 1000 for k in self.feed.schedule}
+        self.feed.due[(info_manager.display_state, 'start')] = 1000
+        with patch.object(self.feed.pool, 'submit', side_effect=lambda *args: Future()) as submit:
+            for now in (0, 60):
+                clock.return_value = now
+                job = Future()
+                self.feed.jobs[key] = job
+                if now == 0:
+                    job.set_result([])
+                    self.feed.tick()
+                else:
+                    job.set_exception(BitmsError('quota', 502))
+                    with self.assertLogs(level='WARNING'):
+                        self.feed.tick()
+                clock.return_value = now + 59.9
+                self.feed.tick()
+                submit.assert_not_called()
+                clock.return_value = now + 60
+                self.feed.tick()
+                submit.assert_called_once_with(bus_station.arrivals, self.client, '123')
+                submit.reset_mock()
+
     def test_publish_signal_and_poll_fallback(self):
         row = dict(id=42, order_id=1, is_active=1, preset_info={'command':'text'}, value1='기존')
         current = {'revision': 1, 'screens': [row]}

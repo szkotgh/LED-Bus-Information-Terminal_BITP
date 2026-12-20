@@ -59,7 +59,7 @@ def resources(screens):
         first = screen.values[0]
         if screen.command == 'bus_station_arrival':
             yield (bus_station.station, first), 3600
-            yield (bus_station.arrivals, first), 30
+            yield (bus_station.arrivals, first), 60
         elif screen.command == 'bus_station_weather':
             yield (weather.weather, first), 300
             yield (weather.air,), 1800
@@ -154,7 +154,8 @@ class Feed:
                 result = job.result()
             except (BitmsError, ValueError, KeyError, TypeError, IndexError) as error:
                 logging.warning("%s: %s", key[0].__name__, type(error).__name__)
-                self.due[key] = now + 10
+                # Keep the arrival API on its normal cadence even during quota errors.
+                self.due[key] = now + (schedule[key] if key[0] is bus_station.arrivals else 10)
                 # A failed refresh should not blank a still-current observation.
                 if now - self.received.get(key, float('-inf')) >= schedule[key] * 2:
                     self.data.pop(key, None)
