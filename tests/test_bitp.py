@@ -230,6 +230,34 @@ class TerminalTests(unittest.TestCase):
             matrix_manager.matrix_pages.bus_station_page(station, 1)
         self.assertIsNotNone(matrix_manager.matrix.frame.crop((40, 52, 224, 64)).getbbox())
 
+    @patch.dict(os.environ, BITP_TTS='0')
+    def test_arrival_ticker_keeps_phase_across_repeats_and_other_screens(self):
+        app = BusInformationTerminal()
+        screen = info_manager.Screen('bus_station_arrival', ('1', '', '1'), 1, 3, 7)
+        other = info_manager.Screen('bus_station_arrival', ('2', '', '1'), 1, 1, 8)
+        rows = [dict(routeName=str(5000 + i), locationNo1=2, predictTime1=1) for i in range(12)]
+        data = {(bus_station.station, station): {'stationName': '정류소', 'mobileNo': station}
+                for station in ('1', '2')}
+        data[bus_station.arrivals, '1'] = data[bus_station.arrivals, '2'] = rows
+
+        def render(page):
+            frames = []
+            def capture(frame):
+                frames.append(frame.crop((40, 52, 224, 64)).tobytes())
+            with patch.object(matrix_manager, 'refresh', capture), patch('time.sleep'):
+                app.show_screen(page, data)
+            return frames
+
+        uninterrupted = render(info_manager.Screen('bus_station_arrival', screen.values, 3, 1, 9))
+        a = render(screen)
+        b = render(screen)
+        self.assertEqual(render(other), a)
+        c = render(screen)
+        self.assertNotEqual(a[0], b[0])
+        self.assertEqual(a + b + c, uninterrupted)
+        data[bus_station.arrivals, '1'] = rows[1:]
+        self.assertEqual(render(screen), render(info_manager.Screen('bus_station_arrival', screen.values, 1, 1, 10)))
+
     def test_seat_labels(self):
         from modules.matrix_manager.pages.bus_station_page import seat_label
         for kind, count, label in [(13, 0, ''), ('13', '0', ''), (30, 0, ''), (13, -1, ''),

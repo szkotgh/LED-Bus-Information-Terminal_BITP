@@ -5,9 +5,13 @@ import modules.info_manager as info_manager
 from modules import config
 from modules.audio_manager import announcer, arriving_routes
 from modules.info_manager.apis.bus_station import BusStationAPI
+from modules.matrix_manager.pages.bus_station_page import ArrivalTicker
 
 
 class BusInformationTerminal:
+    def __init__(self):
+        self.arrival_tickers = {}
+
     def run(self):
         # show test page
         matrix_manager.matrix_pages.test_page(0, 1)
@@ -45,6 +49,7 @@ class BusInformationTerminal:
             finally:
                 matrix_manager.screen_interrupt = None
             announcer.leave()
+            self.arrival_tickers.clear()
             matrix_manager.matrix_pages.text_page(
                 ["화면 정보가 변경되었습니다.", "갱신을 시작합니다."], 5, 0, _status_prt=False)
             feed.restart_requested.set()
@@ -81,7 +86,9 @@ class BusInformationTerminal:
                 pages.bus_station_page(station, screen.duration)
             else:
                 routes = arriving_routes(station.arvl_bus_data['result'])
-                pages.bus_station_page(station, screen.duration, on_frame=lambda: announcer.tick(screen, routes))
+                ticker = self.arrival_tickers.setdefault(screen, ArrivalTicker())
+                pages.bus_station_page(station, screen.duration, on_frame=lambda: announcer.tick(screen, routes),
+                                       ticker=ticker)
         elif screen.command == 'bus_station_weather':
             pages.bus_station_etc_page(BusStationAPI(data, first), screen.duration)
         elif screen.command == 'everline':

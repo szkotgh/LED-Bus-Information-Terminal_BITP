@@ -16,7 +16,29 @@ def seat_label(bus):
     return f'({seats})'
 
 
-def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: int, on_frame=None):
+class ArrivalTicker:
+    """Advance only on displayed frames, independently of the bus table pages."""
+
+    def __init__(self):
+        self.text = ''
+        self.frame = 0
+
+    def update(self, text):
+        if text != self.text:
+            self.text = text
+            self.frame = 0
+
+    def offset(self, overflow):
+        if overflow <= 0:
+            return 0
+        # Original 50 Hz timing: hold 40 frames, move 1 px every 2 frames,
+        # then hold the last position for another 80 frames.
+        pixels = max(0, (self.frame - 38) // 2)
+        self.frame = (self.frame + 1) % (40 + 2 * overflow + 80)
+        return min(pixels, overflow)
+
+
+def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: int, on_frame=None, ticker=None):
     bus_type_color = {
         None: "white",
         "11": "red",
@@ -109,14 +131,6 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
     y_loca = [0, 13, 26, 39, 52]
     x_loca_bus_arvl = [0, 40]
     
-    arvl_str_infos = {
-        "text": "",
-        "x_loca": x_loca_bus_arvl[1],
-        "overflow": False,
-        "frame_cnt": 0,
-        "mv_cnt": 0
-    }
-    
     # 곧 도착 버스 정보 선별
     arvl_infos = []   # 곧 도착 버스 정보(도착까지 3정거장 이하)
     normal_infos = [] # 도착 예정 버스 정보
@@ -126,11 +140,11 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
         else:
             normal_infos.append(arvl_bus_info)
     
-    arvl_str_infos['text'] = ', '.join(f"{bus['routeName']}{bus['seatLabel']}" for bus in arvl_infos)
-    
-    arvl_str_infos['of_size'] = utils.get_text_volume(arvl_str_infos['text'], config.SCD4_FONT_12) - (matrix_manager.MATRIX_SIZE[0] - x_loca_bus_arvl[1])
-    if arvl_str_infos['of_size'] > 0:
-        arvl_str_infos['overflow'] = True
+    if ticker is None:
+        ticker = ArrivalTicker()
+    ticker.update(', '.join(f"{bus['routeName']}{bus['seatLabel']}" for bus in arvl_infos))
+    available = matrix_manager.MATRIX_SIZE[0] - x_loca_bus_arvl[1]
+    overflow = utils.get_text_volume(ticker.text, config.SCD4_FONT_12) - available
     
     display = Image.new('RGB', matrix_manager.MATRIX_SIZE, "black")
     draw = ImageDraw.Draw(display)
@@ -152,7 +166,6 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
     
     pages = utils.chunk_list(normal_infos) or ([[]] if arvl_infos else [])
     for bus_data_list in pages:
-        arvl_bus_end_mv_cnt = None
         station_title_end_mv_cnt = None
         
         arvl_bus_now_station_str_infos = []
@@ -212,27 +225,10 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
                 draw.text((x_loca[3]+predict_time_str_align_val, y_loca[index+1]), f"{bus_dict.get('predictTime1', '')}분", "aqua", config.SCD4_FONT_12)
             
             draw.rectangle(((x_loca_bus_arvl[1], y_loca[4]), (matrix_manager.MATRIX_SIZE[0], matrix_manager.MATRIX_SIZE[1])), fill="black")
-            draw.text((arvl_str_infos['x_loca'], y_loca[4]), arvl_str_infos['text'], "white", config.SCD4_FONT_12)
+            draw.text((x_loca_bus_arvl[1] - ticker.offset(overflow), y_loca[4]), ticker.text, "white", config.SCD4_FONT_12)
             
             draw.rectangle(((0, y_loca[4]), (x_loca_bus_arvl[1]-1, matrix_manager.MATRIX_SIZE[1])), fill="black")
             draw.text((x_loca_bus_arvl[0], y_loca[4]), "곧도착:", "white", config.SCD4_FONT_12)
-            
-            arvl_str_infos['frame_cnt'] += 1
-            if arvl_str_infos['frame_cnt'] >= 39 and arvl_str_infos['overflow']:
-                if frame % 2 == 1:
-                    if not (arvl_str_infos['mv_cnt'] >= arvl_str_infos['of_size']):
-                        arvl_str_infos['x_loca'] -= 1
-                        arvl_str_infos['mv_cnt'] += 1
-                    else:
-                        if arvl_bus_end_mv_cnt is None:
-                            arvl_bus_end_mv_cnt = 40
-                        else:
-                            arvl_bus_end_mv_cnt -= 1
-                            if arvl_bus_end_mv_cnt == 0:
-                                arvl_str_infos['frame_cnt'] = 0
-                                arvl_str_infos['mv_cnt'] = 0
-                                arvl_str_infos['x_loca'] = x_loca_bus_arvl[1]
-                                arvl_bus_end_mv_cnt = None
             
             matrix_manager.refresh(display)
             if on_frame:
