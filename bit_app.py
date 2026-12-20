@@ -1,7 +1,11 @@
+import logging
+
 import modules.matrix_manager as matrix_manager
 import modules.info_manager as info_manager
-import modules.web_manager as web_manager
-import modules.utils as utils
+from modules import config
+from modules.audio_manager import announcer
+from modules.info_manager.apis.bus_station import BusStationAPI
+
 
 class BusInformationTerminal:
     def run(self):
@@ -10,10 +14,10 @@ class BusInformationTerminal:
         matrix_manager.matrix_pages.test_page(1, 3)
         matrix_manager.matrix_pages.test_page(2, 3)
         self.init_internet_test_page()
-        
+
         # show start page
         matrix_manager.matrix_pages.start_page(15)
-        
+
         # show main content
         self.show_main_content()
 
@@ -27,11 +31,40 @@ class BusInformationTerminal:
                 matrix_manager.matrix_pages.init_test_internet_connected_page(1)
 
     def show_main_content(self):
+        feed = info_manager.service
         while True:
-            for i in range(0, len(info_manager.service.station_datas)):
-                for repeat in range(2):
-                    matrix_manager.matrix_pages.bus_station_page(info_manager.service.station_datas[i], 5)
-                matrix_manager.matrix_pages.bus_station_etc_page(info_manager.service.station_datas[i], 5)
-                matrix_manager.matrix_pages.everline_page(10)
-                
+            screens = feed.screens
+            if not screens:
+                matrix_manager.matrix_pages.text_page(feed.message, 2, 0, _status_prt=False)
+            for screen in screens:
+                for _ in range(screen.repeats):
+                    if feed.screens != screens:
+                        break
+                    try:
+                        self.show_screen(screen, feed.data)
+                    except (KeyError, IndexError, TypeError, ValueError):
+                        logging.exception("BITMS 화면 데이터 오류 %s", screen.command)
+                        matrix_manager.matrix_pages.text_page("화면 정보를 확인하세요.", 2, 0)
+
+    def show_screen(self, screen, data):
+        pages = matrix_manager.matrix_pages
+        first, second, third = screen.values
+        if screen.command == 'bus_station_arrival':
+            station = BusStationAPI(data, first, second)
+            if not station.arvl_bus_data['apiSuccess']:
+                pages.text_page("버스 도착정보를 확인 중입니다.", screen.duration, 0)
+            else:
+                if station.station_data['apiSuccess']:
+                    announcer.announce(first, station.arvl_bus_data['result'], screen.id)
+                pages.bus_station_page(station, screen.duration)
+        elif screen.command == 'bus_station_weather':
+            pages.bus_station_etc_page(BusStationAPI(data, first), screen.duration)
+        elif screen.command == 'everline':
+            config.OPTIONS['everline'] = dict(backStation=first, baseStation=second, nextStation=third)
+            pages.everline_page(screen.duration)
+        elif screen.command == 'text':
+            lines = first.replace('\\n', '\n').splitlines()
+            pages.text_page(lines, screen.duration / 2, screen.duration / 2)
+
+
 service = BusInformationTerminal()

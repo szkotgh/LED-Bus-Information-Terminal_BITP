@@ -10,7 +10,7 @@ def show_everline_page(_show_time_sec: int = 15):
     ev_options = config.OPTIONS['everline']
     station_icon = config.EVERLINE_STATION_ICON
     train_icon = config.EVERLINE_TRAIN_ICON
-    reverse_train_icon = train_icon.transpose(Image.FLIP_LEFT_RIGHT)
+    reverse_train_icon = train_icon.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
 
     RECTANGLE_TOP = 30
 
@@ -48,7 +48,7 @@ def show_everline_page(_show_time_sec: int = 15):
         train_infos = info_manager.service.everline_api.get_train_info()
         # 인터넷 연결 시에만 열차 정보 로드
         if info_manager.service.network.is_internet_connected == False:
-            train_infos = False
+            train_infos = None
         
         draw.rectangle([(0, 0), matrix_manager.MATRIX_SIZE], fill=(0, 0, 0, 0))
         draw.text((station_title_center, 0), station_title, fill=(255, 255, 255), font=config.SCD4_FONT_11)

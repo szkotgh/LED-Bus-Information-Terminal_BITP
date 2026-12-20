@@ -1,6 +1,5 @@
 import time
 import json
-import serial
 import threading
 import modules.matrix_manager as matrix_manager
 import modules.config as config
@@ -11,7 +10,10 @@ class ControlPannel:
         self.default_device_states = {'LED1': False, 'LED2': False, 'LED3': False, 'LED4': False, 'RELAY1': True, 'RELAY2': True, 'RELAY3': False, 'RELAY4': False}
         
         try:
-            self.arduino = serial.Serial(_arduino_port, _arduino_bps, timeout=0)
+            self.arduino = None
+            if config.DISPLAY == 'matrix':
+                import serial
+                self.arduino = serial.Serial(_arduino_port, _arduino_bps, timeout=0)
             
             success = False
             for i in range(100, 0, -1):
@@ -25,7 +27,8 @@ class ControlPannel:
                 matrix_manager.matrix_pages.text_page(['컨트롤 판넬 연결 성공', '초기화 중 . . .'], 0, 0, _text_color='lime', _status_prt=False)
                 self.set_states(self.default_device_states)
                 matrix_manager.matrix_pages.text_page(['컨트롤 판넬 연결 성공', '실행 중 . . .'], 0, 0, _text_color='lime', _status_prt=False)
-                self.button_auto_detect()
+                if self.arduino is not None:
+                    self.button_auto_detect()
                 matrix_manager.matrix_pages.text_page(['컨트롤 판넬 연결 성공'], 0, 1, _text_color='lime', _status_prt=False)
             else:
                 raise Exception("Control pannel connection failed")
@@ -46,6 +49,8 @@ class ControlPannel:
             return {}
 
     def get_state(self):
+        if config.DISPLAY != 'matrix':
+            return dict(self.default_device_states)
         command = {"command": "GET_ALL"}
         return self.send_command(command)
 

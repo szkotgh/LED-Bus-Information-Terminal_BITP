@@ -88,13 +88,13 @@ def show_station_etc_page(_show_station_struct: BusStationAPI, _show_time_sec: i
         draw.text((x_loca_col[1], y_loca_row[3]), ":", "white", config.SCD4_FONT_14)
         
         ## print pm10, pm25 finedust info
-        if pm10_grade != None:
-            draw.text((x_loca_col[2], y_loca_row[1]), grade_str[pm10_grade], grade_color[pm10_grade], config.SCD4_FONT_14)
+        if pm25_grade != None:
+            draw.text((x_loca_col[2], y_loca_row[1]), grade_str[pm25_grade], grade_color[pm25_grade], config.SCD4_FONT_14)
         else:
             draw.text((x_loca_col[2], y_loca_row[1]), "정보없음", "gray", config.SCD4_FONT_14)
         
-        if pm25_grade != None:
-            draw.text((x_loca_col[2], y_loca_row[2]), grade_str[pm25_grade], grade_color[pm25_grade], config.SCD4_FONT_14)
+        if pm10_grade != None:
+            draw.text((x_loca_col[2], y_loca_row[2]), grade_str[pm10_grade], grade_color[pm10_grade], config.SCD4_FONT_14)
         else:
             draw.text((x_loca_col[2], y_loca_row[2]), "정보없음", "gray", config.SCD4_FONT_14)
         

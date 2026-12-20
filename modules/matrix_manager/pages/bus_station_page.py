@@ -7,11 +7,16 @@ import modules.config as config
 from modules.info_manager.apis.bus_station import BusStationAPI
 from datetime import timedelta
 
+
+def seat_label(bus):
+    seats = str(bus.get('remainSeatCnt1', '')).strip()
+    # 일반형 시내버스와 마을버스는 좌석 미제공 시 0을 반환한다.
+    if not seats.isdecimal() or (seats == '0' and str(bus.get('routeTypeCd')) in ('13', '30')):
+        return ''
+    return f'({seats})'
+
+
 def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: int):
-    remain_cnt_grade = ['여유', '보통', '혼잡', '매우혼잡']
-    remain_cnt_grade_color = ['magenta', 'lime', 'yellow', 'red', 'red', 'lime']
-    remain_cnt_number_print_route_type = ['11', '43', '51']
-    
     bus_type_color = {
         None: "white",
         "11": "red",
@@ -89,24 +94,12 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
             if arvl_bus_route_info.get('apiSuccess'):
                 bus_info.update({"route_list": arvl_bus_route_info.get('result')})
             
-            if int(arvl_bus.get('locationNo1')) <= 3:
-                arvl_bus['isArvl'] = True
-            else:
-                arvl_bus['isArvl'] = False
-            
             if arvl_bus.get('route_list') and arvl_bus.get('staOrder') and arvl_bus.get('locationNo1'):
                 bus_now_station_info = arvl_bus['route_list'][(int(arvl_bus['staOrder'])-1) - int(arvl_bus['locationNo1'])]
                 bus_info.update({"nowStationId": bus_now_station_info.get('stationId')})
                 bus_info.update({"nowStationName": bus_now_station_info.get('stationName')})
             
-            if arvl_bus.get('remainSeatCnt1', '-1') == '-1':
-                arvl_bus_remainSeatGrade = '--'
-                arvl_bus_remainSeatGradeColor = 'dimgray'
-            else:
-                arvl_bus_remainSeatGrade = f"({arvl_bus.get('remainSeatCnt1', '-1')})"
-                arvl_bus_remainSeatGradeColor = bus_type_color.get(arvl_bus.get('routeTypeCd'), 'white')
-            bus_info.update({"remainSeatGrade": arvl_bus_remainSeatGrade})
-            bus_info.update({"remainSeatGradeColor": arvl_bus_remainSeatGradeColor})
+            bus_info['seatLabel'] = seat_label(bus_info)
             
             arvl_bus_infos.append(bus_info)
         
@@ -129,16 +122,11 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
     normal_infos = [] # 도착 예정 버스 정보
     for arvl_bus_info in arvl_bus_infos:
         if arvl_bus_info.get('isArvl'):
-            if arvl_bus_info.get('remainSeatCnt1', '-1') == '-1':
-                arvl_str_infos['text'] += f"{arvl_bus_info.get('routeName', '')}, "
-            else:
-                arvl_str_infos['text'] += f"{arvl_bus_info.get('routeName', '')}({arvl_bus_info.get('remainSeatCnt1', '')}), "
             arvl_infos.append(arvl_bus_info)
         else:
             normal_infos.append(arvl_bus_info)
     
-    if arvl_str_infos['text']:
-        arvl_str_infos['text'] = arvl_str_infos['text'][:-2]
+    arvl_str_infos['text'] = ', '.join(f"{bus['routeName']}{bus['seatLabel']}" for bus in arvl_infos)
     
     arvl_str_infos['of_size'] = utils.get_text_volume(arvl_str_infos['text'], config.SCD4_FONT_12) - (matrix_manager.MATRIX_SIZE[0] - x_loca_bus_arvl[1])
     if arvl_str_infos['of_size'] > 0:
@@ -162,7 +150,8 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
         station_title_info['of_size'] = utils.get_text_volume(station_title, config.SCD4_FONT_12) - matrix_manager.MATRIX_SIZE[0]
     draw.text((station_title_info['x_loca'], y_loca[0]), station_title, "white", config.SCD4_FONT_12)
     
-    for bus_data_list in utils.chunk_list(normal_infos):
+    pages = utils.chunk_list(normal_infos) or ([[]] if arvl_infos else [])
+    for bus_data_list in pages:
         arvl_bus_end_mv_cnt = None
         station_title_end_mv_cnt = None
         
@@ -181,7 +170,8 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
             
             arvl_bus_now_station_str_infos.append(arvl_bus_now_station_str_info)
     
-        for frame in range(200):
+        started = time.monotonic()
+        for frame in range(round(_show_page_time_sec * 50)):
             station_title_info['frame_cnt'] += 1
             if station_title_info['frame_cnt'] >= 39 and station_title_info['overflow']:
                 if frame % 2 == 1:
@@ -214,8 +204,9 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
                 draw.bitmap((x_loca[0], y_loca[index+1]), config.BUS_ICON, bus_type_color.get(bus_routeTypeCd, "white"))
                 draw.text((x_loca[1], y_loca[index+1]), bus_dict.get('routeName', 'Null'), "white", config.SCD4_FONT_12)
                 
-                remain_seat_str_align_val = utils.get_text_align_space(x_loca[3]-x_loca[2], bus_dict.get('remainSeatGrade'), config.SCD4_FONT_12)
-                draw.text((x_loca[2]+remain_seat_str_align_val, y_loca[index+1]), bus_dict.get('remainSeatGrade'), bus_dict.get('remainSeatGradeColor'), config.SCD4_FONT_12)
+                if bus_dict['seatLabel']:
+                    offset = utils.get_text_align_space(x_loca[3]-x_loca[2], bus_dict['seatLabel'], config.SCD4_FONT_12)
+                    draw.text((x_loca[2]+offset, y_loca[index+1]), bus_dict['seatLabel'], bus_type_color.get(bus_routeTypeCd, 'white'), config.SCD4_FONT_12)
                 
                 predict_time_str_align_val = utils.get_text_align_space(x_loca[4]-x_loca[3], f"{bus_dict.get('predictTime1', '')}분", config.SCD4_FONT_12)
                 draw.text((x_loca[3]+predict_time_str_align_val, y_loca[index+1]), f"{bus_dict.get('predictTime1', '')}분", "aqua", config.SCD4_FONT_12)
@@ -244,7 +235,7 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
                                 arvl_bus_end_mv_cnt = None
             
             matrix_manager.refresh(display)
-            time.sleep(0.02)
+            time.sleep(max(0, started + (frame + 1) * 0.02 - time.monotonic()))
     
     if not arvl_bus_infos:
         draw.text((x_loca_bus_arvl[0], y_loca[4]), "곧도착:", "white", config.SCD4_FONT_12)

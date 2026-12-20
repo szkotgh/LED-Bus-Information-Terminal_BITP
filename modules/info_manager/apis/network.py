@@ -1,79 +1,73 @@
-import requests
 import socket
-import time
-import threading
-import modules.utils as utils
+from urllib.parse import urlsplit
 
-class NetworkManager:
-    def __init__(self, _req_url='http://www.google.com', _default_ip='N/A', _timeout=1):
-        self._default_ip = _default_ip
-        self._timeout = _timeout
-        self._req_url = _req_url
-        
-        self.wan_ip = self._default_ip
-        self.lan_ip = self._default_ip
-        
+import requests
+
+from modules import config
+
+
+class BitmsError(Exception):
+    def __init__(self, message, status=0):
+        super().__init__(message)
+        self.status = status
+
+
+class Client:
+    def __init__(self, url, token):
+        parts = urlsplit(url)
+        if parts.scheme not in ('http', 'https') or not parts.hostname or parts.query or parts.fragment:
+            raise ValueError("BITMS_URL을 확인하세요.")
+        if not token:
+            raise ValueError("BITP .env 파일의 BITMS_TOKEN에 단말기 인증 토큰을 입력하세요.")
+        self.url = url.rstrip('/')
         self.is_internet_connected = False
-        self.last_connection_time = None
-        
-        self.auto_update_thread = None
-        self.auto_update_enabled = True
-    
-    def check_internet_connection(self, _ext_ip: str = '1.1.1.1'):
-        # get wan ip
+        self.wan_ip = 'N/A'
+        self.lan_ip = 'N/A'
         try:
-            ip_response = requests.get('https://api.ipify.org?format=json', timeout=self._timeout)
-            self.wan_ip = ip_response.json().get('ip', self._default_ip)
-        except Exception as e:
-            self.wan_ip = self._default_ip
-        
-        # get lan ip
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect((parts.hostname, parts.port or 80))
+                self.lan_ip = sock.getsockname()[0]
+        except OSError:
+            pass
+        self.headers = {'Authorization': f'Bearer {token}'}
+
+    def arrival_audio(self, routes, minutes=None, *, screen_id=None):
+        payload = {'routes': routes, 'minutes': minutes}
+        if screen_id is not None:
+            payload['screenId'] = screen_id
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect((_ext_ip, 80))
-            self.lan_ip = s.getsockname()[0]
-            s.close()
-        except Exception as e:
-            self.lan_ip = self._default_ip
-        
-        # check internet connection
+            response = requests.post(
+                self.url + '/api/tts/arrival', headers=self.headers,
+                json=payload,
+                timeout=(3, 15), allow_redirects=False,
+            )
+        except requests.RequestException:
+            raise BitmsError('BITMS 음성 요청 실패') from None
+        if response.status_code != 200:
+            hint = {
+                400: '노선 번호와 도착 시간을 확인하세요.',
+                401: '단말기 인증 정보를 확인하세요.',
+                429: 'BITMS 일일 합성 한도에 도달했습니다.',
+                502: 'Google 음성 합성 요청이 실패했습니다.',
+                503: 'BITMS의 Google TTS 키와 한도 설정을 확인하세요.',
+            }.get(response.status_code, 'BITMS 음성 응답 오류')
+            raise BitmsError(f'{hint} (HTTP {response.status_code})', response.status_code)
+        wav = response.content
+        if len(wav) <= 44 or wav[:4] != b'RIFF' or wav[8:12] != b'WAVE':
+            raise BitmsError('BITMS 음성 형식 오류')
+        return wav
+
+    def get(self, path, **params):
         try:
-            requests.get(self._req_url, timeout=self._timeout)
-            self.is_internet_connected = True
-        except Exception as e:
-            self.is_internet_connected = False
-        
-        self.last_connection_time = utils.get_now_ftime()
-        
-        return True
-        
-    def start_auto_update(self, _interval=1):
-        import modules.control_manager as control_manager
-        """Start auto update thread"""
-        if self.auto_update_thread is not None:
-            return False
-
-        def update():
-            while True:
-                if not self.auto_update_enabled:
-                    self.auto_update_thread = None
-                    break
-                
-                self.check_internet_connection()
-                
-                control_manager.service.led_control(_internet=self.is_internet_connected)
-                
-                time.sleep(_interval)
-
-        self.auto_update_enabled = True
-        self.auto_update_thread = threading.Thread(target=update, daemon=True)
-        self.auto_update_thread.daemon = True
-        self.auto_update_thread.start()
-        
-        return True
-
-    def stop_auto_update(self):
-        if self.auto_update_thread is None:
-            return False
-        self.auto_update_enabled = False
-        return True
+            response = requests.get(self.url + '/api/' + path, headers=self.headers, params=params,
+                                    timeout=(3, config.OPTIONS['api_timeout']), allow_redirects=False)
+            if response.status_code != 200:
+                raise BitmsError(f'BITMS HTTP {response.status_code}', response.status_code)
+            if path == 'terminal/screen_preset':
+                self.wan_ip = response.headers.get('X-BITMS-Client-IP', 'N/A')
+            payload = response.json()
+            if payload['code'] != 200 or not isinstance(payload['data'], (list, dict)):
+                raise BitmsError('BITMS 응답 오류')
+            return payload['data']
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            raise BitmsError('BITMS 연결 오류') from None

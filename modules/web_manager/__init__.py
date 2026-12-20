@@ -14,6 +14,7 @@ class FlaskAppRunner:
         self.host = host
         self.port = port
         self.app = Flask(__name__)
+        self.app.register_blueprint(web_mgr_router.router_bp)
         self.thread = None
 
         # Start web manager
@@ -23,9 +24,6 @@ class FlaskAppRunner:
         except:
             matrix_manager.matrix_pages.exit_page(['웹 서버 실행 실패', '웹 서버를 실행할 수 없습니다.', '', '', 'BIT를 부팅할 수 없습니다 . . .'], 1, 1, 2, _text_color='orange', _status_prt=False, _exit_code=1)
         matrix_manager.matrix_pages.text_page(['웹 서버 실행 성공'], 0, 1, _text_color='lime', _status_prt=False)
-
-        # Register router
-        self.app.register_blueprint(web_mgr_router.router_bp)
 
     def start(self):
         if not self.thread or not self.thread.is_alive():

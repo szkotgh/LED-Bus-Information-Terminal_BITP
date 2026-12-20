@@ -18,7 +18,9 @@
             if (confirm(message)) {
                 let password = prompt("비밀번호를 입력하십시오.");
                 if (password) {
-                    location.href = `${url}?password=${encodeURIComponent(password)}`;
+                    fetch(url, {method: 'POST', body: new URLSearchParams({ password })})
+                        .then(response => response.json())
+                        .then(result => alert(result.error || result.message));
                 } else {
                     alert("비밀번호는 필수입니다.");
                 }

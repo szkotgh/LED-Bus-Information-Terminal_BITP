@@ -1,41 +1,27 @@
 {
-    "api_error_retry_count" : 10,
-    "api_timeout" : 5,
-    "logging" : true,
+    "api_timeout": 12,
+    "logging": true,
     "web": {
-        "host": "0.0.0.0",
+        "host": "127.0.0.1",
         "port": 8080
     },
-    "bus": {
-        "arvlBusRefreshInterval": 30,
-        "weatherInfoRefreshInterval": 300,
-        "finedustInfoRefreshInterval": 3600,
-        "refreshCycleErrorTime": 600,
-        "stations": [
-            {
-                "keyword" : "47307",
-                "stationDesc" : "덕영고방면"
-            },
-            {
-                "keyword" : "47574",
-                "stationDesc" : "용마초교 방면"
-            }
-        ]
-	},
-    "everline" : {
-        "reqUrl": "https://everlinecu.com/api/api009.json",
-        "refreshInterval": 2,
-        "backStation": "Y120",
-        "baseStation": "Y121",
-        "nextStation": "Y122"
-    },
-    "network" : {
-        "reqUrl": "http://www.google.com",
-        "refreshInterval": 1
-    },
-    "control_pannel" : {
+    "control_pannel": {
         "serialPort": "/dev/ttyUSB0",
         "serialBps": 115200,
         "refreshInterval": 0.1
+    },
+    "preset_interval": 15,
+    "bus": {
+        "refreshCycleErrorTime": 600,
+        "stations": [
+            {
+                "keyword": "47307",
+                "stationDesc": "덕영고방면"
+            },
+            {
+                "keyword": "47574",
+                "stationDesc": "용마초교 방면"
+            }
+        ]
     }
 }

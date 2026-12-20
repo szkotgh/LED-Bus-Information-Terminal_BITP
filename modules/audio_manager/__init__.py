@@ -1,12 +1,62 @@
-import base64
+"""Audio playback and BITMS-supplied Korean arrival announcements."""
+from concurrent.futures import ThreadPoolExecutor
+import logging
+import os
+import queue
+import subprocess
 import threading
 import time
-import queue
-import pygame
-import requests
-import os
 
-TTS_TEMP_PATH = './temp_tts.mp3'
+from modules import info_manager
+
+
+def play_wav(wav):
+    if os.name == 'nt':
+        import winsound
+        winsound.PlaySound(wav, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
+    else:
+        subprocess.run(['aplay', '-q'], input=wav, timeout=40, check=True)
+
+
+class Announcer:
+    def __init__(self):
+        self.nearby = {}
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='BITP-TTS')
+        self.lock = threading.Lock()
+
+    def announce(self, station_id, arrivals, screen_id=None):
+        if os.getenv('BITP_TTS', '1') == '0':
+            return
+        previous = self.nearby.get(station_id, set())
+        current = set()
+        names = []
+        for bus in sorted(arrivals, key=lambda row: int(row['predictTime1'])):
+            route = bus['busInfo']['result']['routeName']
+            if not bus['isArvl'] or not route:
+                continue
+            key = (route, bus['vehicle'])
+            current.add(key)
+            if key not in previous and route not in names:
+                names.append(route)
+        self.nearby[station_id] = current
+        # BITMS accepts four routes per request. Keep new arrivals queued during playback.
+        for start in range(0, len(names), 4):
+            self.tts_play(names[start:start + 4], screen_id)
+
+    def tts_play(self, routes, screen_id):
+        return self.worker.submit(self._play, routes, screen_id)
+
+    def _play(self, routes, screen_id):
+        try:
+            wav = info_manager.service.client.arrival_audio(routes, screen_id=screen_id)
+            with self.lock:
+                play_wav(wav)
+        except Exception as error:
+            logging.warning("버스 도착 안내 음성 재생 실패: %s", error)
+
+
+announcer = Announcer()
+
 
 class AudioManager:
     def __init__(self):
@@ -33,72 +83,27 @@ class AudioManager:
     def add_notification(self, _path):
         self.notification_queue.put(_path)
 
-    def tts_play(self, _text, _GOOGLE_API_KEY):
-        response = requests.post(
-            'https://texttospeech.googleapis.com/v1/text:synthesize',
-            headers={
-                'X-Goog-Api-Key': _GOOGLE_API_KEY,
-                'Content-Type': 'application/json'
-            },
-            json={
-                'input': {
-                    'text': _text
-                },
-                'voice': {
-                    "languageCode": "ko-KR",
-                    "name": "ko-KR-Wavenet-A",
-                    "ssmlGender": "FEMALE"
-                },
-                'audioConfig': {
-                    "audioEncoding": "MP3",
-                    "speakingRate": 0.9,
-                    "pitch": -3.0,
-                    "volumeGainDb": 0.0,
-                    "sampleRateHertz": 24000,
-                    "effectsProfileId": ["headphone-class-device"]
-                }
-            }
-        )
-
-        response_data = response.json()
-        if 'audioContent' not in response_data:
-            print("TTS 생성 실패:", response_data)
-            return
-        
-        audio_data = response_data['audioContent']
-        
-        with open(TTS_TEMP_PATH, 'wb') as f:
-            f.write(base64.b64decode(audio_data))
-        
-        # wait until file is created
-        while not os.path.exists(TTS_TEMP_PATH):
-            time.sleep(0.1)
-        
-        self.add_notification(TTS_TEMP_PATH)
-    
     def run_audio(self):
         while True:
-            if not self.audio_queue.empty():
-                current_path = self.audio_queue.get()
-                self.play_audio(current_path, is_notification=False)
-            else:
-                time.sleep(1)
+            self.play_audio(self.audio_queue.get(), is_notification=False)
     
     def run_notification(self):
         while True:
-            if not self.notification_queue.empty():
-                current_path = self.notification_queue.get()
-                self.is_notificating = True
+            current_path = self.notification_queue.get()
+            self.is_notificating = True
+            try:
                 self.play_audio(current_path, is_notification=True)
+            finally:
                 self.is_notificating = False
-            else:
-                time.sleep(1)
 
     def play_audio(self, path, is_notification):
         if not os.path.exists(path):
             print(f"오류: 파일 {path} 이(가) 존재하지 않습니다.")
             return
         
+        import pygame
+        if not pygame.mixer.get_init():
+            pygame.mixer.init()
         sound = pygame.mixer.Sound(path)
 
         if is_notification:
@@ -115,7 +120,7 @@ class AudioManager:
             audio_channel.play(sound)
 
             while audio_channel.get_busy():
-                if self.is_notificating:
+                if self.is_notificating or announcer.lock.locked():
                     audio_channel.set_volume(self.notificating_audio_volume)
                 else:
                     audio_channel.set_volume(self.audio_volume)

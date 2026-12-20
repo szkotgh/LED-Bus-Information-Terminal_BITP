@@ -1,19 +1,155 @@
-import modules.utils as utils
-import modules.config as config
-import modules.info_manager.apis.bus_station as bus_station
-import modules.info_manager.apis.weather as weather
-import modules.info_manager.apis.everline as everline
-import modules.info_manager.apis.network as network
+"""Poll active BITMS resources outside the display thread."""
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from time import monotonic
+import logging
+import threading
+import re
 
-class InfoManager:
-    def __init__(self, SERVICE_KEY):
+from modules import config
+from .apis import bus_station, weather, everline
+from .apis.network import BitmsError
+
+service = None
+
+
+@dataclass(frozen=True)
+class Screen:
+    command: str
+    values: tuple
+    duration: int
+    repeats: int
+    id: int | None = None
+
+
+def positive(value, default):
+    try:
+        n = int(value)
+        return n if n > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+def playlist(rows):
+    screens = []
+    if not isinstance(rows, list):
+        raise BitmsError('BITMS 화면 목록 오류')
+    for row in sorted(rows, key=lambda r: (int(r['order_id']), int(r['id']))):
+        if row.get('is_active') not in (True, '1', 'true'):
+            continue
+        command = row['preset_info']['command']
+        values = tuple(str(row.get('value' + str(i)) or '') for i in (1, 2, 3))
+        if command in ('bus_station_arrival', 'bus_station_weather'):
+            if not values[0].strip().isdecimal():
+                continue
+            values = (values[0].strip(), *values[1:])
+        elif command == 'everline':
+            values = tuple(v.strip().upper() for v in values)
+            if not all(re.fullmatch(r'Y1(?:1[0-9]|2[0-4])', v) for v in values):
+                continue
+        elif command != 'text' or not values[0].strip():
+            continue
+        repeat = positive(values[2], 1) if command in ('text', 'bus_station_arrival') else 1
+        screens.append(Screen(command, values, positive(row.get('value4'), 5), repeat, int(row['id'])))
+    return screens
+
+
+def resources(screens):
+    for screen in screens:
+        first = screen.values[0]
+        if screen.command == 'bus_station_arrival':
+            yield (bus_station.station, first), 3600
+            yield (bus_station.arrivals, first), 30
+        elif screen.command == 'bus_station_weather':
+            yield (weather.weather, first), 300
+            yield (weather.air,), 1800
+        elif screen.command == 'everline':
+            for code in screen.values:
+                yield (everline.station, code), 3600
+            yield (everline.train,), 3
+
+
+def presets(client):
+    return playlist(client.get('terminal/screen_preset'))
+
+
+class Feed:
+    def __init__(self, client):
+        self.client = client
+        self.network = client
         self.everline = everline
-        self.everline_api = self.everline.EverlineAPI(_req_url=config.OPTIONS['everline']['reqUrl'])
-        self.everline_api.start_auto_update(_interval=config.OPTIONS['everline']['refreshInterval'])
-        
-        self.network = network.NetworkManager(_req_url=config.OPTIONS['network']['reqUrl'], _timeout=config.OPTIONS['api_timeout'])
-        self.network.start_auto_update(_interval=config.OPTIONS['network']['refreshInterval'])
-        
-        self.station_datas = [bus_station.BusStationAPI(SERVICE_KEY, init_station_data) for init_station_data in config.OPTIONS['bus']['stations']]
-        
-service = InfoManager(utils.get_env_key('SERVICE_KEY'))
+        self.everline_api = everline.EverlineAPI(self)
+        self.stop = threading.Event()
+        self.worker = threading.Thread(target=self.poll, daemon=True)
+        self.pool = ThreadPoolExecutor(max_workers=6)
+        self.schedule = {(presets,): config.OPTIONS['preset_interval']}
+        self.jobs = {}
+        self.due = {}
+        self.received = {}
+        self.data = {}
+        self.screens = []
+        self.message = 'BITMS 연결 중'
+        self.online = False
+
+    def poll(self):
+        while not self.stop.is_set():
+            self.tick()
+            if self.network.is_internet_connected != self.online:
+                self.network.is_internet_connected = self.online
+                if config.DISPLAY == 'matrix':
+                    from modules import control_manager
+                    control_manager.service.led_control(_internet=self.online)
+            self.stop.wait(.15)
+
+    def tick(self):
+        now = monotonic()
+        schedule = self.schedule
+        for key, job in list(self.jobs.items()):
+            if not job.done():
+                continue
+            del self.jobs[key]
+            if key not in schedule:
+                continue
+            try:
+                result = job.result()
+            except (BitmsError, ValueError, KeyError, TypeError, IndexError) as error:
+                logging.warning("%s: %s", key[0].__name__, type(error).__name__)
+                self.due[key] = now + 10
+                # A failed refresh should not blank a still-current observation.
+                if now - self.received.get(key, float('-inf')) >= schedule[key] * 2:
+                    self.data.pop(key, None)
+                if getattr(error, 'status', None) in (401, 403):
+                    self.screens = []
+                    self.data.clear()
+                    self.message = '단말기 인증을 확인하세요'
+                    self.online = False
+                elif key == (presets,):
+                    self.message = 'BITMS 연결 재시도 중'
+                    self.online = False
+            else:
+                self.due[key] = now + schedule[key]
+                if key == (presets,):
+                    self.screens = result
+                    self.message = '활성 화면이 없습니다'
+                    self.online = True
+                else:
+                    self.data[key] = result
+                    self.received[key] = now
+                    if key[0] is everline.station:
+                        name = result.get('name', {}).get('ko')
+                        if name:
+                            everline.STATION_CODE[key[1]] = name
+        self.schedule = schedule = {(presets,): config.OPTIONS['preset_interval'], **dict(resources(self.screens))}
+        for key in self.due.keys() - schedule.keys():
+            self.due.pop(key)
+            self.received.pop(key, None)
+            self.data.pop(key, None)
+        for key in schedule:
+            if key not in self.jobs and self.due.get(key, 0) <= now:
+                self.jobs[key] = self.pool.submit(key[0], self.client, *key[1:])
+
+    def close(self):
+        self.stop.set()
+        if self.worker.is_alive():
+            self.worker.join()
+        self.pool.shutdown(wait=False, cancel_futures=True)
