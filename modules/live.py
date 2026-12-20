@@ -1,12 +1,56 @@
-"""Publish preview frames and status to BITMS without delaying the LED loop."""
+"""Receive deployment signals and share the latest LED frame on demand."""
 import io
-import json
 import logging
 import threading
-from datetime import datetime
-from time import monotonic
+from time import monotonic, sleep
 
 import socketio
+
+
+PREVIEW = '/terminal/livescreen'
+FRAME_INTERVAL = 1 / 30
+
+
+class Preview:
+    """Each subscription starts with a fresh frame, even on a static screen."""
+
+    def __init__(self):
+        self.active = threading.Event()
+        self.generation = 0
+        self.sent_generation = 0
+        self.last_frame = None
+        self.last_pixels = None
+        self.next_frame = 0
+
+    def request(self, enabled):
+        if enabled:
+            self.generation += 1
+            self.active.set()
+        else:
+            self.active.clear()
+
+    def send(self, socket, frame):
+        now = monotonic()
+        if not self.active.is_set() or now < self.next_frame:
+            return
+        self.next_frame = now + FRAME_INTERVAL
+        generation = self.generation
+        if frame is None or (self.sent_generation == generation and self.last_frame is frame):
+            return
+        pixels = frame.tobytes()
+        if self.sent_generation == generation and self.last_pixels == pixels:
+            self.last_frame = frame
+            return
+
+        output = io.BytesIO()
+        frame.save(output, format='WEBP', lossless=True, method=0)
+        if not self.active.is_set() or generation != self.generation:
+            return
+        socket.emit('frame', {'screen': output.getvalue().hex()}, namespace=PREVIEW)
+        self.next_frame = monotonic() + FRAME_INTERVAL
+        self.sent_generation = generation
+        self.last_frame = frame
+        self.last_pixels = pixels
 
 
 class Live:
@@ -15,31 +59,26 @@ class Live:
         self.feed = feed
         self.frame = None
         self.stop = threading.Event()
-        self.start = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
     def run(self):
         while not self.stop.is_set():
             socket = socketio.Client(reconnection=False)
+            preview = Preview()
             socket.on('reload_screens', self.feed.request_reload, namespace='/terminal')
+            socket.on('preview', preview.request, namespace=PREVIEW)
             try:
                 socket.connect(self.client.url, headers=self.client.headers,
-                               namespaces=['/terminal', '/terminal/livescreen'], wait_timeout=5)
+                               auth={'role': 'display'}, namespaces=['/terminal', PREVIEW], wait_timeout=5)
                 self.feed.signal_connected.set()
-                next_status = 0
-                while socket.connected and not self.stop.wait(.5):
-                    frame = self.frame
-                    if frame is not None:
-                        output = io.BytesIO()
-                        frame.save(output, format='WEBP', lossless=True)
-                        socket.emit('frame', {'screen': output.getvalue().hex()}, namespace='/terminal/livescreen')
-                    if monotonic() >= next_status:
-                        status = {'start_datetime': self.start,
-                                  'service_info': [{'service_name': 'BITP', 'service_enabled': 'enabled',
-                                                    'service_active': 'active'}]}
-                        socket.emit('status', json.dumps(status), namespace='/terminal')
-                        next_status = monotonic() + 4
+                while socket.connected and not self.stop.is_set():
+                    if not preview.active.wait(.5):
+                        continue
+                    delay = preview.next_frame - monotonic()
+                    if delay > 0:
+                        sleep(delay)
+                    preview.send(socket, self.frame)
             except (socketio.exceptions.SocketIOError, OSError, ValueError, KeyError):
                 logging.warning('BITMS 실시간 연결 재시도 예정')
             finally:
