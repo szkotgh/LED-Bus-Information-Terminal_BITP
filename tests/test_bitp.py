@@ -10,6 +10,7 @@ from modules.audio_manager import Announcer, arriving_routes
 from modules.info_manager import playlist
 from modules.info_manager.apis import bus_station, weather, everline
 from modules.info_manager.apis.network import Client, BitmsError
+from modules.matrix_manager.pages.everline_page import TrainPositions
 from bit_app import BusInformationTerminal
 
 
@@ -76,6 +77,9 @@ class TerminalTests(unittest.TestCase):
             self.assertFalse(self.feed.reload_requested.is_set())
             self.feed.request_reload({'revision': 3})
             self.assertTrue(self.feed.reload_requested.is_set())
+            # A startup result queues a follow-up check. Finish it before restoring the HTTP client.
+            for job in self.feed.jobs.values():
+                job.result(timeout=2)
 
     def test_publish_interrupts_long_page(self):
         app = BusInformationTerminal()
@@ -199,6 +203,61 @@ class TerminalTests(unittest.TestCase):
         mapped = everline.as_display_train(dict(st_code='Y121', dest_code='Y110', time=40,
                                                time_arrival_remain=80, updown_code=1, status_code=3))
         self.assertEqual((mapped['StCode'], mapped['driveRate'], mapped['StatusCode']), ('Y121', 50, '3'))
+
+    def test_trains_approach_both_edges_before_stopping(self):
+        positions = TrainPositions('Y120', 'Y121', 'Y122')
+        trains = [dict(train_no=n, st_code=origin, next_station_code=entry, dest_code=dest,
+                       status_code=3, updown_code=n, time=70, time_arrival_remain=100)
+                  for n, origin, entry, dest in [(2, 'Y119', 'Y120', 'Y124'), (1, 'Y123', 'Y122', 'Y110')]]
+        self.feed.data[(everline.train,)] = {'train_list': trains}
+
+        def frame(now):
+            return positions.frame(self.feed.everline_api.get_train_info(), now)
+
+        self.assertEqual(frame(0), [])
+        for train in trains:
+            train['time'] = 85
+        self.assertEqual(frame(3), [(-13, '2'), (217, '1')])
+        for train in trains:
+            train['time'] = 120
+        self.assertEqual(frame(6), [(0, '2'), (204, '1')])
+        for train in trains:
+            train.update(st_code=train['next_station_code'], status_code=2, time=0)
+        self.assertEqual(frame(6.08), [(1, '2'), (203, '1')])
+        self.assertEqual(frame(7), [(2, '2'), (202, '1')])
+        self.assertEqual(frame(8), [(2, '2'), (202, '1')])
+
+    def test_early_arrival_moves_from_outside_without_a_jump(self):
+        positions = TrainPositions('Y120', 'Y121', 'Y122')
+        train = everline.as_display_train(dict(train_no=42, st_code='Y119', next_station_code='Y120',
+            dest_code='Y124', status_code=3, updown_code=2, time=50, time_arrival_remain=100))
+        self.assertEqual(positions.frame([train], 0), [])
+        train.update(StCode='Y120', StatusCode='2')
+        xs = [positions.frame([train], i / 12)[0][0] for i in range(1, 23)]
+        self.assertEqual(xs, list(range(1 - config.EVERLINE_TRAIN_ICON.width, 3)) + [2])
+        self.assertEqual(positions.frame([], 2), [])
+        train.update(StCode='Y119', StatusCode='3', driveRate=97, NextStationCode='Y118')
+        self.assertEqual(positions.frame([train], 3), [])
+        train.update(StatusCode='1', StCode='Y120')
+        self.assertEqual(positions.frame([train], 4), [])
+
+    def test_train_progress_between_polls_is_bounded(self):
+        self.feed.data[(everline.train,)] = {'train_list': [
+            dict(train_no=1, st_code='Y123', next_station_code='Y122', dest_code='Y110',
+                 status_code=3, updown_code=1, time=80, time_arrival_remain=100)]}
+        self.feed.received[(everline.train,)] = 10
+        with patch.object(everline, 'monotonic', side_effect=[10, 11, 12, 30]):
+            self.assertEqual([self.feed.everline_api.get_train_info()[0]['driveRate'] for _ in range(4)],
+                             [80, 81, 82, 83])
+
+    def test_late_first_observation_does_not_pop_in_or_replay_at_page_start(self):
+        positions = TrainPositions('Y120', 'Y121', 'Y122')
+        train = everline.as_display_train(dict(train_no=7, st_code='Y122', next_station_code='Y121',
+            dest_code='Y110', status_code=2, updown_code=1, time=0, time_arrival_remain=77))
+        self.assertEqual(positions.frame([train], 0), [(202, '1')])
+        self.assertEqual(positions.frame([], 1), [])
+        self.assertEqual(positions.frame([train], 1.08), [(223, '1')])
+        self.assertEqual(positions.frame([train], 3), [(202, '1')])
 
     @patch('modules.info_manager.apis.network.requests.get')
     def test_only_bitms(self, get):

@@ -66,7 +66,7 @@ def resources(screens):
         elif screen.command == 'everline':
             for code in screen.values:
                 yield (everline.station, code), 3600
-            yield (everline.train,), 3
+            yield (everline.train,), everline.TRAIN_POLL_INTERVAL
 
 
 def presets(client):
