@@ -34,6 +34,7 @@ class FlaskAppRunner:
             return 1
 
     def run_flask(self):
-        self.app.run(host=self.host, port=self.port, debug=False, use_reloader=False)
+        # The matrix driver drops privileges after config has loaded the root-owned .env.
+        self.app.run(host=self.host, port=self.port, debug=False, use_reloader=False, load_dotenv=False)
 
 service = FlaskAppRunner(config.OPTIONS['web']['host'], config.OPTIONS['web']['port'])

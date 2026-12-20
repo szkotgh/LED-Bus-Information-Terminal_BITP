@@ -1,25 +1,28 @@
 import time
 import json
+import os
 import threading
 import modules.matrix_manager as matrix_manager
 import modules.config as config
-import modules.utils as utils
 
 class ControlPannel:
     def __init__(self, _arduino_port, _arduino_bps):
         self.default_device_states = {'LED1': False, 'LED2': False, 'LED3': False, 'LED4': False, 'RELAY1': True, 'RELAY2': True, 'RELAY3': False, 'RELAY4': False}
-        
+        self.arduino = None
+        if config.DISPLAY != 'matrix' or os.getenv('BITP_CONTROL_PANEL', '0') != '1':
+            matrix_manager.matrix_pages.text_page(
+                ['제어판 연결 상태 확인 중', '건너뜀'], 0, 1, _text_color='gray', _status_prt=False)
+            return
+
         try:
-            self.arduino = None
-            if config.DISPLAY == 'matrix':
-                import serial
-                self.arduino = serial.Serial(_arduino_port, _arduino_bps, timeout=0)
+            import serial
+            self.arduino = serial.Serial(_arduino_port, _arduino_bps, timeout=0)
             
             success = False
             for i in range(100, 0, -1):
                 r = self.get_state()
                 matrix_manager.matrix_pages.text_page(f'컨트롤 판넬 연결 중... ({i/10}s)', 0, 0.1, _status_prt=False)
-                if r is not None:
+                if r:
                     success = True
                     break
             
@@ -37,9 +40,9 @@ class ControlPannel:
             matrix_manager.matrix_pages.text_page(['컨트롤 판넬 연결 실패', '컨트롤 판넬에 연결할 수 없습니다.', '', '', '관련 기능 조작이 불가합니다 . . . 컨트롤 판넬을 점검하십시오.'], 1, 1, 2, _text_color='orange', _status_prt=False)
 
     def send_command(self, command):
+        if self.arduino is None:
+            return {}
         try:
-            if self.arduino is None:
-                raise Exception("Arduino not connected")
             command = f"{json.dumps(command)}\n"
             self.arduino.write(command.encode())
             time.sleep(0.05)
@@ -49,8 +52,6 @@ class ControlPannel:
             return {}
 
     def get_state(self):
-        if config.DISPLAY != 'matrix':
-            return dict(self.default_device_states)
         command = {"command": "GET_ALL"}
         return self.send_command(command)
 
@@ -96,6 +97,7 @@ class ControlPannel:
                 try:
                     states = self.get_state()
                     if not states:
+                        time.sleep(config.OPTIONS['control_pannel']['refreshInterval'])
                         continue
 
                     button1_state = states.get('BUTTON1', True)

@@ -1,7 +1,7 @@
 from concurrent.futures import Future
 import os
 import unittest
-from unittest.mock import patch, call
+from unittest.mock import Mock, patch, call
 
 os.environ['BITP_DISPLAY'] = 'headless'
 
@@ -40,6 +40,32 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(image.size, (224, 64))
         self.assertEqual(image.getpixel((0, 1)), (255, 255, 255))
         self.assertEqual(image.getpixel((1, 1)), (0, 0, 0))
+
+    def test_panel_skips_serial_buttons_and_relays_by_default(self):
+        with patch('time.sleep'):
+            from modules.control_manager import ControlPannel
+        serial = Mock()
+        for flag in (None, '0'):
+            with patch.dict(os.environ), patch.object(config, 'DISPLAY', 'matrix'), \
+                    patch.dict('sys.modules', serial=serial), patch('time.sleep'), \
+                    patch.object(ControlPannel, 'button_auto_detect') as buttons, \
+                    patch.object(matrix_manager.matrix_pages, 'text_page',
+                                 wraps=matrix_manager.matrix_pages.text_page) as show:
+                if flag is None:
+                    os.environ.pop('BITP_CONTROL_PANEL', None)
+                else:
+                    os.environ['BITP_CONTROL_PANEL'] = flag
+                panel = ControlPannel('/dev/ttyUSB0', 115200)
+                show.assert_called_once_with(['제어판 연결 상태 확인 중', '건너뜀'], 0, 1,
+                                             _text_color='gray', _status_prt=False)
+                colors = {color for _, color in matrix_manager.matrix.frame.getcolors()}
+                self.assertEqual(colors, {(0, 0, 0), (128, 128, 128)})
+                self.assertEqual(panel.get_state(), {})
+                self.assertEqual(panel.init_device(), {})
+                panel.led_control(_internet=True)
+                panel.audio_control(_on=True)
+                buttons.assert_not_called()
+                serial.Serial.assert_not_called()
 
     def test_publish_signal_and_poll_fallback(self):
         row = dict(id=42, order_id=1, is_active=1, preset_info={'command':'text'}, value1='기존')

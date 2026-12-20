@@ -49,6 +49,8 @@ c0;66번 c4;66-4번 c9;곧 도착
 
 단말기 설정은 위와 같습니다. Raspberry Pi에서는 RGB 매트릭스와 ALSA의 `aplay`를 사용합니다. 아래 설치 스크립트는 시스템 설정을 바꾸고 재부팅합니다.
 
+BITP 3.4.0부터 기본값 `BITP_CONTROL_PANEL=0`에서는 부팅 때 제어판 연결을 회색으로 ‘건너뜀’ 표시합니다. Arduino 직렬 포트를 열지 않으며 전원·음성 스위치, LED와 릴레이를 제어하지 않습니다. 안내 음성 재생은 `BITP_TTS`로 별도 설정합니다. 제어판을 다시 사용하려면 전원 스위치와 직렬 포트 권한을 확인한 다음 `.env`에서 `BITP_CONTROL_PANEL=1`로 설정하고 서비스를 재시작합니다.
+
 ```bash
 sudo git clone https://github.com/suzukaotto/LED-Bus-Information-Terminal_BITP.git /usr/local/LED-Bus-Information-Terminal_BITP
 sudo bash /usr/local/LED-Bus-Information-Terminal_BITP/installer.sh
