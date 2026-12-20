@@ -237,13 +237,13 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
             matrix_manager.refresh(display)
             if on_frame:
                 on_frame()
-            time.sleep(max(0, started + (frame + 1) * 0.02 - time.monotonic()))
+            matrix_manager.page_wait(max(0, started + (frame + 1) * 0.02 - time.monotonic()))
     
     if not arvl_bus_infos:
         draw.text((x_loca_bus_arvl[0], y_loca[4]), "곧도착:", "white", config.SCD4_FONT_12)
         matrix_manager.refresh(display)
         if on_frame:
             on_frame()
-        time.sleep(_show_page_time_sec)
+        matrix_manager.page_wait(_show_page_time_sec)
     
     return 0

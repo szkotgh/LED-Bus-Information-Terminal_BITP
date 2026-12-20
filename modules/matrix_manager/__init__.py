@@ -1,4 +1,5 @@
 import os
+import time
 
 from PIL import Image, ImageDraw
 from modules import config
@@ -7,6 +8,18 @@ from modules.matrix_manager.pages import MatrixPages
 matrix_pages = MatrixPages()
 MATRIX_SIZE = (224, 64)
 IS_EXITED = False
+screen_interrupt = None
+
+
+class ScreenReload(Exception):
+    """Leave the current page as soon as a new deployment arrives."""
+
+
+def page_wait(seconds):
+    if screen_interrupt is None:
+        time.sleep(seconds)
+    elif screen_interrupt.wait(seconds):
+        raise ScreenReload
 
 
 class VirtualMatrix:

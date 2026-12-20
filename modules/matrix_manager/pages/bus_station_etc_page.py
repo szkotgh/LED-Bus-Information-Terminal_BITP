@@ -1,5 +1,4 @@
 import datetime
-import time
 from PIL import Image, ImageDraw
 import modules.config as config
 import modules.utils as utils
@@ -111,6 +110,6 @@ def show_station_etc_page(_show_station_struct: BusStationAPI, _show_time_sec: i
         # show time check
         if (datetime.datetime.now() - _start_time).total_seconds() > _show_time_sec:
             break
-        time.sleep(0.1)
+        matrix_manager.page_wait(0.1)
     
     return 0

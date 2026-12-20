@@ -40,6 +40,63 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(image.getpixel((0, 1)), (255, 255, 255))
         self.assertEqual(image.getpixel((1, 1)), (0, 0, 0))
 
+    def test_publish_signal_and_poll_fallback(self):
+        row = dict(id=42, order_id=1, is_active=1, preset_info={'command':'text'}, value1='기존')
+        current = {'revision': 1, 'screens': [row]}
+        def response(path, mode):
+            self.assertEqual(path, 'terminal/screen_preset')
+            return current if mode == 'start' else {'revision': current['revision']}
+
+        def fetch():
+            self.feed.tick()
+            for job in list(self.feed.jobs.values()):
+                job.result(timeout=2)
+            self.feed.tick()
+
+        with patch.object(self.client, 'get', side_effect=response):
+            fetch()
+            self.assertEqual(self.feed.screens[0].values[0], '기존')
+            row['value1'] = '수정'
+            self.feed.due.clear()
+            fetch()
+            self.assertFalse(self.feed.reload_requested.is_set())
+            self.assertEqual(self.feed.screens[0].values[0], '기존')
+            self.feed.request_reload({'revision': 1})
+            self.assertFalse(self.feed.reload_requested.is_set())
+            current['revision'] = 2
+            self.feed.due.clear()
+            fetch()
+            self.assertTrue(self.feed.reload_requested.is_set())
+            self.assertEqual(self.feed.screens[0].values[0], '기존')
+            self.feed.data['old'] = 'stale'
+            self.feed.restart_requested.set()
+            fetch()
+            self.assertNotIn('old', self.feed.data)
+            self.assertEqual(self.feed.screens[0].values[0], '수정')
+            self.assertFalse(self.feed.reload_requested.is_set())
+            self.feed.request_reload({'revision': 3})
+            self.assertTrue(self.feed.reload_requested.is_set())
+
+    def test_publish_interrupts_long_page(self):
+        app = BusInformationTerminal()
+        self.feed.screens = [info_manager.Screen('text', ('이전', '', ''), 300, 1, 1)]
+        self.feed.revision = 1
+        with patch.object(matrix_manager, 'refresh', side_effect=lambda *a, **kw: self.feed.request_reload({'revision':2})), \
+                patch.object(matrix_manager.matrix_pages, 'start_page', side_effect=StopIteration) as prepare, \
+                patch.object(matrix_manager.matrix_pages, 'text_page', wraps=matrix_manager.matrix_pages.text_page) as show, \
+                patch('time.sleep') as sleep, patch('bit_app.announcer') as voice:
+            with self.assertRaises(StopIteration):
+                app.show_main_content()
+        self.assertEqual(show.call_args_list, [
+            call(['이전'], 150, 150),
+            call(['화면 정보가 변경되어', '갱신을 시작합니다'], 5, 0, _status_prt=False)
+        ])
+        voice.leave.assert_called()
+        sleep.assert_any_call(5)
+        self.assertTrue(self.feed.restart_requested.is_set())
+        prepare.assert_called_once_with(15)
+        self.assertIsNone(matrix_manager.screen_interrupt)
+
     def test_playlist(self):
         def row(i, command, active, value):
             return dict(id=i, order_id=i, is_active=active, preset_info={'command':command},

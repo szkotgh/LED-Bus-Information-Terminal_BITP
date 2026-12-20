@@ -36,20 +36,35 @@ class BusInformationTerminal:
     def show_main_content(self):
         feed = info_manager.service
         while True:
-            screens = feed.screens
-            if not screens:
-                announcer.leave()
-                matrix_manager.matrix_pages.text_page(feed.message, 2, 0, _status_prt=False)
-            for screen in screens:
-                for _ in range(screen.repeats):
-                    if feed.screens != screens:
-                        break
-                    try:
-                        self.show_screen(screen, feed.data)
-                    except (KeyError, IndexError, TypeError, ValueError):
-                        announcer.leave()
-                        logging.exception("BITMS 화면 데이터 오류 %s", screen.command)
-                        matrix_manager.matrix_pages.text_page("화면 정보를 확인하세요.", 2, 0)
+            matrix_manager.screen_interrupt = feed.reload_requested
+            try:
+                while not feed.reload_requested.is_set():
+                    self.play_cycle(feed)
+            except matrix_manager.ScreenReload:
+                pass
+            finally:
+                matrix_manager.screen_interrupt = None
+            announcer.leave()
+            matrix_manager.matrix_pages.text_page(
+                ["화면 정보가 변경되어", "갱신을 시작합니다"], 5, 0, _status_prt=False)
+            feed.restart_requested.set()
+            matrix_manager.matrix_pages.start_page(15)
+
+    def play_cycle(self, feed):
+        screens = feed.screens
+        if not screens:
+            announcer.leave()
+            matrix_manager.matrix_pages.text_page(feed.message, 2, 0, _status_prt=False)
+        for screen in screens:
+            for _ in range(screen.repeats):
+                if feed.reload_requested.is_set() or feed.screens != screens:
+                    return
+                try:
+                    self.show_screen(screen, feed.data)
+                except (KeyError, IndexError, TypeError, ValueError):
+                    announcer.leave()
+                    logging.exception("BITMS 화면 데이터 오류 %s", screen.command)
+                    matrix_manager.matrix_pages.text_page("화면 정보를 확인하세요.", 2, 0)
 
     def show_screen(self, screen, data):
         pages = matrix_manager.matrix_pages

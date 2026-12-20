@@ -124,7 +124,7 @@ def show_everline_page(_show_time_sec: int = 15):
         draw.text((0, matrix_manager.MATRIX_SIZE[1]-11), train_interval_str, fill=(255, 255, 255, 255), font=config.SCD4_FONT_10)
         
         matrix_manager.refresh(canvas.convert("RGB"))
-        time.sleep(0.01)
+        matrix_manager.page_wait(0.01)
         train_x += 1
         if train_x > matrix_manager.MATRIX_SIZE[0]:
             train_x = -20

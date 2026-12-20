@@ -18,7 +18,7 @@ def play(client, finished):
 
         if os.getenv("BITP_LIVE", "1") == "1":
             from modules.live import Live
-            matrix_manager.live = Live(client)
+            matrix_manager.live = Live(client, feed)
         bit_app.service.run()
     except Exception:
         logging.exception("BITP 실행 오류")

@@ -1,4 +1,3 @@
-import time
 from PIL import Image, ImageDraw
 import modules.config as config
 import modules.utils as utils
@@ -24,13 +23,13 @@ def show_text_page(_set_text: str | list = "", _first_show_time: int | float = 1
                 draw.text((1, x_loca_row[i]), str(text), _text_color, config.SCD4_FONT_12)
 
         matrix_manager.refresh(canvas, status_prt=_status_prt, is_exit_signal=_is_exit_signal)
-        time.sleep(_first_show_time)
+        matrix_manager.page_wait(_first_show_time)
 
         moving_texts = [text for text, width in zip(texts, text_widths) if width > display_width]
         initial_positions = {text: matrix_manager.MATRIX_SIZE[0] for text in moving_texts}
 
         if not moving_texts:
-            time.sleep(_end_show_time)
+            matrix_manager.page_wait(_end_show_time)
             if isinstance(_set_text, list) and ( len(_set_text) > 5 ):
                 show_text_page(_set_text[5:], _first_show_time, _end_show_time)
             return 0
@@ -54,13 +53,13 @@ def show_text_page(_set_text: str | list = "", _first_show_time: int | float = 1
 
             matrix_manager.refresh(canvas, status_prt=_status_prt, is_exit_signal=_is_exit_signal)
 
-            time.sleep(0.01)
+            matrix_manager.page_wait(0.01)
 
             for text in moving_texts:
                 initial_positions[text] -= 1
 
             if all_texts_moved:
-                time.sleep(_end_show_time)
+                matrix_manager.page_wait(_end_show_time)
                 break
     
     if isinstance(_set_text, list) and ( len(_set_text) > 5 ):

@@ -10,8 +10,9 @@ import socketio
 
 
 class Live:
-    def __init__(self, client):
+    def __init__(self, client, feed):
         self.client = client
+        self.feed = feed
         self.frame = None
         self.stop = threading.Event()
         self.start = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -21,9 +22,11 @@ class Live:
     def run(self):
         while not self.stop.is_set():
             socket = socketio.Client(reconnection=False)
+            socket.on('reload_screens', self.feed.request_reload, namespace='/terminal')
             try:
                 socket.connect(self.client.url, headers=self.client.headers,
                                namespaces=['/terminal', '/terminal/livescreen'], wait_timeout=5)
+                self.feed.signal_connected.set()
                 next_status = 0
                 while socket.connected and not self.stop.wait(.5):
                     frame = self.frame
@@ -40,6 +43,7 @@ class Live:
             except (socketio.exceptions.SocketIOError, OSError, ValueError, KeyError):
                 logging.warning('BITMS 실시간 연결 재시도 예정')
             finally:
+                self.feed.signal_connected.clear()
                 socket.disconnect()
             self.stop.wait(15)
 

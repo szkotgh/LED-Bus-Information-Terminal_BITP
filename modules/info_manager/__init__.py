@@ -73,6 +73,15 @@ def presets(client):
     return playlist(client.get('terminal/screen_preset'))
 
 
+def display_state(client, mode):
+    result = client.get('terminal/screen_preset', mode=mode)
+    if isinstance(result, list):  # Older BITMS versions return the full playlist on every request.
+        return 0, playlist(result)
+    if type(result.get('revision')) is not int:
+        raise BitmsError('BITMS 배포 번호 오류')
+    return result['revision'], playlist(result['screens']) if mode == 'start' else None
+
+
 class Feed:
     def __init__(self, client):
         self.client = client
@@ -82,7 +91,13 @@ class Feed:
         self.stop = threading.Event()
         self.worker = threading.Thread(target=self.poll, daemon=True)
         self.pool = ThreadPoolExecutor(max_workers=6)
-        self.schedule = {(presets,): config.OPTIONS['preset_interval']}
+        self.signal_connected = threading.Event()
+        self.reload_requested = threading.Event()
+        self.restart_requested = threading.Event()
+        self.revision = None
+        self.latest_revision = 0
+        self.revision_lock = threading.Lock()
+        self.schedule = {}
         self.jobs = {}
         self.due = {}
         self.received = {}
@@ -90,6 +105,29 @@ class Feed:
         self.screens = []
         self.message = 'BITMS 연결 중'
         self.online = False
+
+    def request_reload(self, payload):
+        if not isinstance(payload, dict) or type(payload.get('revision')) is not int:
+            return
+        with self.revision_lock:
+            self.latest_revision = max(self.latest_revision, payload['revision'])
+            if self.revision is not None and self.latest_revision > self.revision:
+                self.reload_requested.set()
+
+    def _restart(self):
+        # Only the polling thread owns the futures. Drop results from the old display cycle.
+        for job in self.jobs.values():
+            job.cancel()
+        self.jobs.clear()
+        self.due.clear()
+        self.received.clear()
+        self.data = {}
+        self.screens = []
+        self.message = 'BITMS 연결 중'
+        with self.revision_lock:
+            self.revision = None
+            self.reload_requested.clear()
+        self.restart_requested.clear()
 
     def poll(self):
         while not self.stop.is_set():
@@ -102,6 +140,8 @@ class Feed:
             self.stop.wait(.15)
 
     def tick(self):
+        if self.restart_requested.is_set():
+            self._restart()
         now = monotonic()
         schedule = self.schedule
         for key, job in list(self.jobs.items()):
@@ -119,18 +159,28 @@ class Feed:
                 if now - self.received.get(key, float('-inf')) >= schedule[key] * 2:
                     self.data.pop(key, None)
                 if getattr(error, 'status', None) in (401, 403):
+                    with self.revision_lock:
+                        self.revision = None
                     self.screens = []
                     self.data.clear()
                     self.message = '단말기 인증을 확인하세요'
                     self.online = False
-                elif key == (presets,):
+                elif key[0] is display_state:
                     self.message = 'BITMS 연결 재시도 중'
                     self.online = False
             else:
                 self.due[key] = now + schedule[key]
-                if key == (presets,):
-                    self.screens = result
-                    self.message = '활성 화면이 없습니다'
+                if key[0] is display_state:
+                    revision, screens = result
+                    if screens is not None:
+                        self.screens = screens
+                        self.message = '활성 화면이 없습니다'
+                        with self.revision_lock:
+                            self.revision = revision
+                            if self.latest_revision > revision:
+                                self.reload_requested.set()
+                    else:
+                        self.request_reload({'revision': revision})
                     self.online = True
                 else:
                     self.data[key] = result
@@ -139,7 +189,12 @@ class Feed:
                         name = result.get('name', {}).get('ko')
                         if name:
                             everline.STATION_CODE[key[1]] = name
-        self.schedule = schedule = {(presets,): config.OPTIONS['preset_interval'], **dict(resources(self.screens))}
+        mode = 'start' if self.revision is None else 'check'
+        interval = config.OPTIONS['preset_interval'] if self.signal_connected.is_set() else 2
+        self.schedule = schedule = {(display_state, mode): interval, **dict(resources(self.screens))}
+        check = (display_state, 'check')
+        if check in self.due and not self.signal_connected.is_set():
+            self.due[check] = min(self.due[check], now + interval)
         for key in self.due.keys() - schedule.keys():
             self.due.pop(key)
             self.received.pop(key, None)
