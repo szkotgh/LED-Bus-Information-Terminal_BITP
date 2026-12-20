@@ -46,7 +46,7 @@ class BusInformationTerminal:
                 matrix_manager.screen_interrupt = None
             announcer.leave()
             matrix_manager.matrix_pages.text_page(
-                ["화면 정보가 변경되어", "갱신을 시작합니다"], 5, 0, _status_prt=False)
+                ["화면 정보가 변경되었습니다.", "갱신을 시작합니다."], 5, 0, _status_prt=False)
             feed.restart_requested.set()
             matrix_manager.matrix_pages.start_page(15)
 

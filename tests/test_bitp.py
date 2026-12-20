@@ -89,7 +89,7 @@ class TerminalTests(unittest.TestCase):
                 app.show_main_content()
         self.assertEqual(show.call_args_list, [
             call(['이전'], 150, 150),
-            call(['화면 정보가 변경되어', '갱신을 시작합니다'], 5, 0, _status_prt=False)
+            call(['화면 정보가 변경되었습니다.', '갱신을 시작합니다.'], 5, 0, _status_prt=False)
         ])
         voice.leave.assert_called()
         sleep.assert_any_call(5)
