@@ -89,7 +89,7 @@ class BusInformationTerminal:
             pages.everline_page(screen.duration)
         elif screen.command == 'text':
             lines = first.replace('\\n', '\n').splitlines()
-            pages.text_page(lines, screen.duration / 2, screen.duration / 2)
+            pages.text_page(lines, screen.duration / 2, screen.duration / 2, _color_codes=True)
 
 
 service = BusInformationTerminal()

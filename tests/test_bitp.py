@@ -88,7 +88,7 @@ class TerminalTests(unittest.TestCase):
             with self.assertRaises(StopIteration):
                 app.show_main_content()
         self.assertEqual(show.call_args_list, [
-            call(['이전'], 150, 150),
+            call(['이전'], 150, 150, _color_codes=True),
             call(['화면 정보가 변경되었습니다.', '갱신을 시작합니다.'], 5, 0, _status_prt=False)
         ])
         voice.leave.assert_called()
@@ -107,7 +107,49 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual((result[0].id, result[0].duration, result[0].repeats), (1, 5, 3))
         with patch.object(matrix_manager, 'matrix_pages') as pages:
             BusInformationTerminal().show_screen(result[1], {})
-            pages.text_page.assert_called_with(['첫째', '둘째'], 2.5, 2.5)
+            pages.text_page.assert_called_with(['첫째', '둘째'], 2.5, 2.5, _color_codes=True)
+
+    def test_text_color_codes(self):
+        from modules.matrix_manager.pages.text_page import TEXT_COLORS, layout_line
+        from PIL import ImageColor
+        self.assertEqual(len(set(TEXT_COLORS)), 10)
+        self.assertEqual([TEXT_COLORS[i] for i in (0, 1, 2, 4, 9)],
+                         ['#ff0000', '#00ff00', '#0000ff', '#00ffff', '#ffffff'])
+        width, runs = layout_line('기본c0;빨강c3;c4;청록c9;흰색')
+        self.assertEqual(width, utils.get_text_volume('기본빨강청록흰색', config.SCD4_FONT_12))
+        self.assertEqual([(s, c) for _, s, c in runs],
+                         [('기본', 'white'), ('빨강', '#ff0000'), ('청록', '#00ffff'), ('흰색', '#ffffff')])
+        self.assertEqual(layout_line('c10;co;c1')[1], [(0, 'c10;co;c1', 'white')])
+        self.assertEqual(layout_line('c0;', 'orange', False)[1], [(0, 'c0;', 'orange')])
+        self.assertEqual(layout_line('c0;c2;'), (0, []))
+        message = ''.join(f'c{i};버' for i in range(10)) + r'\n흰색c1;초록' + '\n다시 흰색'
+        screen = info_manager.Screen('text', (message, '', ''), 2, 1)
+        with patch('time.sleep') as sleep:
+            BusInformationTerminal().show_screen(screen, {})
+        self.assertEqual(sleep.call_count, 2)
+        frame = matrix_manager.matrix.frame
+        def colors(box):
+            return {color for _, color in frame.crop(box).getcolors()} - {(0, 0, 0)}
+        for i, color in enumerate(TEXT_COLORS):
+            self.assertEqual(colors((1 + 12*i, 0, 13 + 12*i, 13)), {ImageColor.getrgb(color)})
+        self.assertEqual(colors((0, 13, 224, 26)), {(255, 255, 255), (0, 255, 0)})
+        self.assertEqual(colors((0, 26, 224, 39)), {(255, 255, 255)})
+
+    def test_text_colors_scroll_and_page_break(self):
+        frames = []
+        def record(frame, **kwargs):
+            frames.append(frame)
+        message = 'c0;' + '버' * 10 + 'c4;' + '스' * 10 + '\n고정\n\n\nc2;파랑\n흰색'
+        with patch('time.sleep'), patch.object(matrix_manager, 'refresh', side_effect=record):
+            BusInformationTerminal().show_screen(info_manager.Screen('text', (message, '', ''), 2, 1), {})
+        width = utils.get_text_volume('버' * 10 + '스' * 10, config.SCD4_FONT_12)
+        self.assertEqual(len(frames), 1 + 224 + width + 1 + 1)
+        for frame in (frames[0], frames[1 + 224 + 24]):
+            colors = {color for _, color in frame.crop((0, 0, 224, 13)).getcolors()}
+            self.assertEqual(colors, {(0, 0, 0), (255, 0, 0), (0, 255, 255)})
+        self.assertEqual(frames[0].crop((0, 13, 224, 26)).tobytes(),
+                         frames[100].crop((0, 13, 224, 26)).tobytes())
+        self.assertEqual({color for _, color in frames[-1].getcolors()}, {(0, 0, 0), (255, 255, 255)})
 
     def test_v2_arrivals_and_air(self):
         station = bus_station.BusStationAPI({
