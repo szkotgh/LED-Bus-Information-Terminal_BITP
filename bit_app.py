@@ -3,7 +3,7 @@ import logging
 import modules.matrix_manager as matrix_manager
 import modules.info_manager as info_manager
 from modules import config
-from modules.audio_manager import announcer
+from modules.audio_manager import announcer, arriving_routes
 from modules.info_manager.apis.bus_station import BusStationAPI
 
 
@@ -19,7 +19,10 @@ class BusInformationTerminal:
         matrix_manager.matrix_pages.start_page(15)
 
         # show main content
-        self.show_main_content()
+        try:
+            self.show_main_content()
+        finally:
+            announcer.leave()
 
     def init_internet_test_page(self):
         # if internet not connected
@@ -35,6 +38,7 @@ class BusInformationTerminal:
         while True:
             screens = feed.screens
             if not screens:
+                announcer.leave()
                 matrix_manager.matrix_pages.text_page(feed.message, 2, 0, _status_prt=False)
             for screen in screens:
                 for _ in range(screen.repeats):
@@ -43,20 +47,26 @@ class BusInformationTerminal:
                     try:
                         self.show_screen(screen, feed.data)
                     except (KeyError, IndexError, TypeError, ValueError):
+                        announcer.leave()
                         logging.exception("BITMS 화면 데이터 오류 %s", screen.command)
                         matrix_manager.matrix_pages.text_page("화면 정보를 확인하세요.", 2, 0)
 
     def show_screen(self, screen, data):
         pages = matrix_manager.matrix_pages
         first, second, third = screen.values
+        if screen.command != 'bus_station_arrival' or screen != announcer.screen:
+            announcer.leave()
         if screen.command == 'bus_station_arrival':
             station = BusStationAPI(data, first, second)
             if not station.arvl_bus_data['apiSuccess']:
+                announcer.leave()
                 pages.text_page("버스 도착정보를 확인 중입니다.", screen.duration, 0)
-            else:
-                if station.station_data['apiSuccess']:
-                    announcer.announce(first, station.arvl_bus_data['result'], screen.id)
+            elif not station.station_data['apiSuccess']:
+                announcer.leave()
                 pages.bus_station_page(station, screen.duration)
+            else:
+                routes = arriving_routes(station.arvl_bus_data['result'])
+                pages.bus_station_page(station, screen.duration, on_frame=lambda: announcer.tick(screen, routes))
         elif screen.command == 'bus_station_weather':
             pages.bus_station_etc_page(BusStationAPI(data, first), screen.duration)
         elif screen.command == 'everline':

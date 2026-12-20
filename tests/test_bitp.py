@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 import os
 import unittest
 from unittest.mock import patch, call
@@ -5,6 +6,7 @@ from unittest.mock import patch, call
 os.environ['BITP_DISPLAY'] = 'headless'
 
 from modules import config, info_manager, matrix_manager, utils
+from modules.audio_manager import Announcer, arriving_routes
 from modules.info_manager import playlist
 from modules.info_manager.apis import bus_station, weather, everline
 from modules.info_manager.apis.network import Client, BitmsError
@@ -117,33 +119,123 @@ class TerminalTests(unittest.TestCase):
         with self.assertRaises(BitmsError):
             info_manager.presets(self.client)
 
-    @patch.dict(os.environ, BITP_TTS='1')
-    def test_announcements(self):
-        from modules.audio_manager import Announcer
-        announce = Announcer()
+    def test_arriving_routes(self):
         buses = list(bus_station.display_rows([
-            dict(routeName=7, locationNo1=3, predictTime1=2, vehId1='one'),
-            dict(routeName='5002A', locationNo1=1, predictTime1=1, vehId1='two'),
+            dict(routeName=7, locationNo1=3, predictTime1=2),
+            dict(routeName='5002A', locationNo1=1, predictTime1=1),
             dict(routeName=9, locationNo1=6, predictTime1=8),
+            dict(routeName=7, locationNo1=3, predictTime1=3),
         ]))
-        with patch.object(announce, 'tts_play') as speak:
-            announce.announce('1', buses[2:], 42)
-            speak.assert_not_called()
-            announce.announce('1', buses, 42)
-            announce.announce('1', buses, 42)
-            announce.announce('1', buses[:1], 42)
-            speak.assert_called_once_with(['5002A', '7'], 42)
-            buses[0]['vehicle'] = 'new'
-            announce.announce('1', buses[:1], 42)
-            speak.assert_called_with(['7'], 42)
-            announce.announce('1', buses, 42)
-            speak.assert_called_with(['5002A'], 42)
-            announce.announce('1', [], 42)
-            announce.announce('1', buses, 42)
-            announce.announce('2', buses, 75)
-            self.assertEqual(speak.call_args_list[-2:], [call(['5002A', '7'], 42), call(['5002A', '7'], 75)])
+        self.assertEqual(arriving_routes(buses), ['5002A', '7'])
 
-    @patch('bit_app.announcer.announce')
+    @patch.dict(os.environ, BITP_TTS='1')
+    @patch('modules.audio_manager.Playback')
+    @patch('modules.audio_manager.time.monotonic')
+    def test_announcement_timing(self, now, playback):
+        announce = Announcer()
+        self.addCleanup(announce.worker.shutdown)
+        screen = info_manager.Screen('bus_station_arrival', ('1', '', '1'), 5, 1, 42)
+        other = info_manager.Screen('bus_station_arrival', ('2', '', '1'), 5, 1, 75)
+        audio = Future()
+        audio.set_result(b'wav')
+        playback.return_value.end = 8
+        def frame(at, target=screen, routes=('66',)):
+            now.return_value = at
+            announce.tick(target, list(routes))
+
+        with patch.object(announce.worker, 'submit', return_value=audio) as request:
+            frame(0)
+            frame(4.99)
+            playback.assert_not_called()
+            frame(5)
+            playback.assert_called_once_with(b'wav')
+            request.assert_called_once_with(self.client.arrival_audio, ['66'], screen_id=42)
+            frame(8)
+            frame(34.99)
+            self.assertEqual(playback.call_count, 1)
+            playback.return_value.end = 41
+            frame(35)
+            self.assertEqual(playback.call_count, 2)
+            with patch.object(matrix_manager, 'matrix_pages'), patch('bit_app.announcer', announce):
+                BusInformationTerminal().show_screen(info_manager.Screen('text', ('안내', '', ''), 1, 1), {})
+            self.assertIsNone(announce.playing)
+            self.assertEqual(playback.return_value.stop.call_count, 2)
+            frame(37, other)
+            frame(42, other)
+            frame(64.99, other)
+            self.assertEqual(playback.call_count, 2)
+            frame(65, other)
+            self.assertEqual(playback.call_count, 3)
+            request.assert_called_with(self.client.arrival_audio, ['66'], screen_id=75)
+            announce.leave()
+            frame(100)
+            frame(104.99)
+            frame(105, routes=())
+            self.assertEqual(playback.call_count, 3)
+            frame(107, routes=('7',))
+            self.assertEqual(playback.call_count, 4)
+
+    @patch.dict(os.environ, BITP_TTS='1')
+    @patch('modules.audio_manager.Playback')
+    def test_repeated_bus_pages_and_non_bus_gap(self, playback):
+        announce = Announcer()
+        self.addCleanup(announce.worker.shutdown)
+        app = BusInformationTerminal()
+        screen = info_manager.Screen('bus_station_arrival', ('1', '', '3'), 5, 3, 42)
+        text = info_manager.Screen('text', ('안내', '', ''), 2, 1, 43)
+        data = {(bus_station.station, '1'): {'stationName': '고진역입구', 'mobileNo': '29454'},
+                (bus_station.arrivals, '1'): [dict(routeName='66', locationNo1=1, predictTime1=1)]}
+        audio = Future()
+        audio.set_result(b'wav')
+        playback.return_value.end = 14
+        now = 0
+
+        def sleep(seconds):
+            nonlocal now
+            now += seconds
+
+        with (patch('bit_app.announcer', announce), patch('time.monotonic', lambda: now),
+              patch('time.sleep', sleep), patch.object(announce.worker, 'submit', return_value=audio)):
+            app.show_screen(screen, data)
+            playback.assert_not_called()
+            app.show_screen(screen, data)
+            self.assertAlmostEqual(announce.last_start, 5)
+            app.show_screen(text, {})
+            playback.return_value.stop.assert_called_once()
+            for _ in range(screen.repeats):
+                app.show_screen(screen, data)
+            playback.assert_called_once_with(b'wav')
+            self.assertAlmostEqual(now, 27)
+
+    @patch.dict(os.environ, BITP_TTS='1')
+    @patch('modules.audio_manager.Playback')
+    @patch('modules.audio_manager.time.monotonic')
+    def test_stale_speech_never_starts(self, now, playback):
+        announce = Announcer()
+        self.addCleanup(announce.worker.shutdown)
+        screen = info_manager.Screen('bus_station_arrival', ('1', '', '1'), 10, 1, 9)
+        late, obsolete, current = Future(), Future(), Future()
+        late.set_running_or_notify_cancel()
+        current.set_result(b'current')
+        with patch.object(announce.worker, 'submit', side_effect=[late, obsolete, current]):
+            now.return_value = 0
+            announce.tick(screen, ['66'])
+            now.return_value = 5
+            announce.tick(screen, ['66'])
+            announce.leave()
+            late.set_result(b'late')
+            now.return_value = 7
+            announce.tick(screen, ['66'])
+            now.return_value = 11
+            announce.tick(screen, ['66'])
+            announce.tick(screen, [])
+            self.assertTrue(obsolete.cancelled())
+            playback.assert_not_called()
+            now.return_value = 12
+            announce.tick(screen, ['66-4'])
+            playback.assert_called_once_with(b'current')
+
+    @patch('bit_app.announcer.tick')
     @patch('time.sleep')
     def test_arrival_preset_caption(self, sleep, announce):
         data = {(bus_station.station, '1'): {'stationName':'고진역입구','mobileNo':'29454'},
@@ -152,20 +244,15 @@ class TerminalTests(unittest.TestCase):
         with patch('modules.utils.get_text_align_space', return_value=0) as align:
             BusInformationTerminal().show_screen(screen, data)
             self.assertEqual(align.call_args_list[0].args[1], '고진역입구 [29454] (무수막 방면)')
-        announce.assert_called_once_with('1', [], 42)
+        announce.assert_called_once_with(screen, [])
         self.assertEqual(bus_station.BusStationAPI(data,'1',' ').init_station_data['stationDesc'], '')
 
     @patch('modules.info_manager.apis.network.requests.post')
-    @patch('modules.audio_manager.play_wav')
-    def test_announcement_audio(self, play, post):
-        from modules.audio_manager import Announcer
+    def test_announcement_audio(self, post):
         wav = b'RIFF' + bytes(4) + b'WAVE' + bytes(36)
         post.return_value.status_code = 200
         post.return_value.content = wav
-        announcer = Announcer()
-        self.addCleanup(announcer.worker.shutdown)
-        announcer.tts_play(['7'], 42).result(timeout=2)
-        play.assert_called_once_with(wav)
+        self.assertEqual(self.client.arrival_audio(['7'], screen_id=42), wav)
         post.assert_called_once_with(
             self.client.url + '/api/tts/arrival', headers={'Authorization': 'Bearer test'},
             json={'routes': ['7'], 'minutes': None, 'screenId': 42}, timeout=(3, 15), allow_redirects=False)

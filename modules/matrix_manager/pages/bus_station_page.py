@@ -16,7 +16,7 @@ def seat_label(bus):
     return f'({seats})'
 
 
-def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: int):
+def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: int, on_frame=None):
     bus_type_color = {
         None: "white",
         "11": "red",
@@ -235,11 +235,15 @@ def show_station_page(_show_station_struct: BusStationAPI, _show_page_time_sec: 
                                 arvl_bus_end_mv_cnt = None
             
             matrix_manager.refresh(display)
+            if on_frame:
+                on_frame()
             time.sleep(max(0, started + (frame + 1) * 0.02 - time.monotonic()))
     
     if not arvl_bus_infos:
         draw.text((x_loca_bus_arvl[0], y_loca[4]), "곧도착:", "white", config.SCD4_FONT_12)
         matrix_manager.refresh(display)
+        if on_frame:
+            on_frame()
         time.sleep(_show_page_time_sec)
     
     return 0

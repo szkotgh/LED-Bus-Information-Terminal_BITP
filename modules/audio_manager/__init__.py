@@ -1,58 +1,125 @@
 """Audio playback and BITMS-supplied Korean arrival announcements."""
 from concurrent.futures import ThreadPoolExecutor
+import io
 import logging
 import os
 import queue
 import subprocess
+import tempfile
 import threading
 import time
+import wave
 
 from modules import info_manager
 
 
+class Playback:
+    """Keep the WAV alive for asynchronous playback and stop it on screen changes."""
+    def __init__(self, wav):
+        with wave.open(io.BytesIO(wav)) as source:
+            duration = source.getnframes() / source.getframerate()
+        if os.name == 'nt':
+            import ctypes
+            import winsound
+            self.buffer = ctypes.create_string_buffer(wav)
+            self.play_sound = ctypes.windll.winmm.PlaySoundW
+            flags = winsound.SND_MEMORY | winsound.SND_ASYNC | winsound.SND_NODEFAULT
+            if not self.play_sound(self.buffer, None, flags):
+                raise OSError('Windows 오디오 재생 실패')
+        else:
+            with tempfile.TemporaryFile() as audio:
+                audio.write(wav)
+                audio.seek(0)
+                self.process = subprocess.Popen(['aplay', '-q'], stdin=audio)
+        self.end = time.monotonic() + duration + 0.1
+
+    def stop(self):
+        if os.name == 'nt':
+            self.play_sound(None, None, 0)
+        elif self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=0.2)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait()
+
+
 def play_wav(wav):
-    if os.name == 'nt':
-        import winsound
-        winsound.PlaySound(wav, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
-    else:
-        subprocess.run(['aplay', '-q'], input=wav, timeout=40, check=True)
+    """Manual one-off speaker test."""
+    playback = Playback(wav)
+    try:
+        time.sleep(max(0, playback.end - time.monotonic()))
+    finally:
+        playback.stop()
+
+
+def arriving_routes(rows):
+    names = []
+    for bus in sorted(rows, key=lambda row: int(row['predictTime1'])):
+        route = bus['busInfo']['result']['routeName']
+        if bus['isArvl'] and route and route not in names:
+            names.append(route)
+    return names
 
 
 class Announcer:
+    FIRST_DELAY = 5
+    INTERVAL = 30
+
     def __init__(self):
-        self.nearby = {}
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='BITP-TTS')
-        self.lock = threading.Lock()
+        self.screen = None
+        self.last_start = float('-inf')
+        self.pending = None
+        self.playing = None
+        self.routes = []
 
-    def announce(self, station_id, arrivals, screen_id=None):
-        if os.getenv('BITP_TTS', '1') == '0':
+    def discard_request(self):
+        if self.pending is not None:
+            self.pending.cancel()
+            self.pending = None
+
+    def leave(self):
+        self.screen = None
+        self.discard_request()
+        if self.playing is not None:
+            self.playing.stop()
+            self.playing = None
+
+    def tick(self, screen, routes):
+        """Called after an actual bus frame. Only the display thread may start audio."""
+        now = time.monotonic()
+        if self.screen != screen:
+            self.leave()
+            self.screen = screen
+            self.due = max(now + self.FIRST_DELAY, self.last_start + self.INTERVAL)
+            self.offset = 0
+        if self.routes != routes:
+            self.discard_request()
+            self.routes = routes
+            self.offset = 0
+        if self.playing is not None and (now >= self.playing.end or not routes):
+            self.playing.stop()
+            self.playing = None
+        if not routes or self.playing is not None or os.getenv('BITP_TTS', '1') == '0':
             return
-        previous = self.nearby.get(station_id, set())
-        current = set()
-        names = []
-        for bus in sorted(arrivals, key=lambda row: int(row['predictTime1'])):
-            route = bus['busInfo']['result']['routeName']
-            if not bus['isArvl'] or not route:
-                continue
-            key = (route, bus['vehicle'])
-            current.add(key)
-            if key not in previous and route not in names:
-                names.append(route)
-        self.nearby[station_id] = current
-        # BITMS accepts four routes per request. Keep new arrivals queued during playback.
-        for start in range(0, len(names), 4):
-            self.tts_play(names[start:start + 4], screen_id)
-
-    def tts_play(self, routes, screen_id):
-        return self.worker.submit(self._play, routes, screen_id)
-
-    def _play(self, routes, screen_id):
+        if self.pending is None and now >= self.due - 2:
+            # Fetch off-thread just before the deadline. A late response cannot play on another screen.
+            self.pending = self.worker.submit(info_manager.service.client.arrival_audio,
+                                              routes[self.offset:self.offset + 4], screen_id=screen.id)
+        if now < self.due or self.pending is None or not self.pending.done():
+            return
+        pending, self.pending = self.pending, None
         try:
-            wav = info_manager.service.client.arrival_audio(routes, screen_id=screen_id)
-            with self.lock:
-                play_wav(wav)
+            self.playing = Playback(pending.result())
         except Exception as error:
             logging.warning("버스 도착 안내 음성 재생 실패: %s", error)
+            self.due = now + self.FIRST_DELAY
+            return
+        self.last_start = time.monotonic()
+        self.due = self.last_start + self.INTERVAL
+        self.offset = self.offset + 4 if self.offset + 4 < len(routes) else 0
 
 
 announcer = Announcer()
@@ -120,7 +187,7 @@ class AudioManager:
             audio_channel.play(sound)
 
             while audio_channel.get_busy():
-                if self.is_notificating or announcer.lock.locked():
+                if self.is_notificating or announcer.playing is not None:
                     audio_channel.set_volume(self.notificating_audio_volume)
                 else:
                     audio_channel.set_volume(self.audio_volume)
