@@ -1,6 +1,7 @@
 """Live output tests use generated audio only, never the host's sound devices."""
 import array
 import asyncio
+import base64
 import importlib.util
 import io
 import os
@@ -9,10 +10,41 @@ import wave
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from modules.live import AudioPreview
+from modules.live import AnnouncementPreview, AudioPreview, PREVIEW
 
 
 class AudioWorkerTests(unittest.TestCase):
+    @patch.dict(os.environ, BITP_LIVE_AUDIO='bitp')
+    @patch('modules.live.monotonic', return_value=1.5)
+    def test_relay_is_silent_until_playback_and_skips_old_sound(self, now):
+        from modules.audio_manager import Playback
+
+        buf = io.BytesIO()
+        with wave.open(buf, 'wb') as wav:
+            wav.setparams((1, 2, 24000, 0, 'NONE', 'NONE'))
+            wav.writeframes(bytes(24000) + b'\x00\x04' * 12000)
+        playing = SimpleNamespace(wav=buf.getvalue(), started=1, end=2)
+        relay = AnnouncementPreview()
+        self.assertTrue(relay.enabled)
+        socket = Mock()
+        with patch.object(Playback, 'current', None):
+            relay.request(True)
+            relay.send(socket)
+            socket.emit.assert_not_called()
+            Playback.current = playing
+            relay.send(socket)
+            relay.send(socket)
+            socket.emit.assert_called_once_with('announcement_frame', {
+                'rate': 24000, 'pcm': base64.b64encode(b'\x00\x04' * 2400).decode('ascii')}, namespace=PREVIEW)
+            Playback.current = None
+            relay.send(socket)
+            socket.emit.assert_called_with('announcement_frame', None, namespace=PREVIEW)
+            relay.request(False)
+            Playback.current = playing
+            now.return_value = 1.7
+            relay.send(socket)
+            self.assertEqual(socket.emit.call_count, 2)
+
     @patch.dict(os.environ, BITP_LIVE_AUDIO='0')
     def test_disabled_worker_never_starts(self):
         worker = AudioPreview(Mock())

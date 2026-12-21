@@ -212,7 +212,7 @@ class AudioHub:
         finally:
             try:
                 if pc:
-                    await pc.close()
+                    await asyncio.shield(pc.close())
             finally:
                 listener.stop()
                 self.listeners.discard(listener)
