@@ -15,6 +15,8 @@ from modules import info_manager
 
 class Playback:
     """Keep the WAV alive for asynchronous playback and stop it on screen changes."""
+    current = None
+
     def __init__(self, wav):
         with wave.open(io.BytesIO(wav)) as source:
             duration = source.getnframes() / source.getframerate()
@@ -31,9 +33,14 @@ class Playback:
                 audio.write(wav)
                 audio.seek(0)
                 self.process = subprocess.Popen(['aplay', '-q'], stdin=audio)
-        self.end = time.monotonic() + duration + 0.1
+        self.started = time.monotonic()
+        self.end = self.started + duration + 0.1
+        self.wav = wav
+        Playback.current = self
 
     def stop(self):
+        if Playback.current is self:
+            Playback.current = None
         if os.name == 'nt':
             self.play_sound(None, None, 0)
         elif self.process.poll() is None:

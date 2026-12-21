@@ -26,7 +26,7 @@ fi
 
 # install module
 {
-    sudo apt install python3-pip alsa-utils &&
+    sudo apt install python3-pip alsa-utils pulseaudio-utils &&
     sudo python3 -m pip config set global.break-system-packages true &&
     sudo python -m pip install --upgrade pip &&
     sudo pip install --upgrade setuptools &&
