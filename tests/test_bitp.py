@@ -157,7 +157,7 @@ class TerminalTests(unittest.TestCase):
             call(['이전'], 150, 150, _color_codes=True),
             call(['화면 정보가 변경되었습니다.', '갱신을 시작합니다.'], 5, 0, _status_prt=False)
         ])
-        voice.leave.assert_called()
+        voice.reset.assert_called_once()
         sleep.assert_any_call(5)
         self.assertTrue(self.feed.restart_requested.is_set())
         prepare.assert_called_once_with(15)
@@ -379,112 +379,132 @@ class TerminalTests(unittest.TestCase):
         ]))
         self.assertEqual(arriving_routes(buses), ['5002A', '7'])
 
-    @patch.dict(os.environ, BITP_TTS='1')
-    @patch('modules.audio_manager.Playback')
-    @patch('modules.audio_manager.time.monotonic')
-    def test_announcement_timing(self, now, playback):
+    def announcement_clock(self):
+        # Run the actual queue worker synchronously, advancing simulated time
+        # only when it waits for playback eligibility or device completion.
         announce = Announcer()
-        self.addCleanup(announce.worker.shutdown)
-        screen = info_manager.Screen('bus_station_arrival', ('1', '', '1'), 5, 1, 42)
-        other = info_manager.Screen('bus_station_arrival', ('2', '', '1'), 5, 1, 75)
-        audio = Future()
-        audio.set_result(b'wav')
-        playback.return_value.end = 8
-        def frame(at, target=screen, routes=('66',)):
-            now.return_value = at
-            announce.tick(target, list(routes))
+        self.now = 0
+        self.starts = []
 
-        with patch.object(announce.worker, 'submit', return_value=audio) as request:
-            frame(0)
-            frame(4.99)
-            playback.assert_not_called()
-            frame(5)
-            playback.assert_called_once_with(b'wav')
-            request.assert_called_once_with(self.client.arrival_audio, ['66'], screen_id=42)
-            frame(8)
-            frame(34.99)
-            self.assertEqual(playback.call_count, 1)
-            playback.return_value.end = 41
-            frame(35)
-            self.assertEqual(playback.call_count, 2)
-            with patch.object(matrix_manager, 'matrix_pages'), patch('bit_app.announcer', announce):
-                BusInformationTerminal().show_screen(info_manager.Screen('text', ('안내', '', ''), 1, 1), {})
-            self.assertIsNone(announce.playing)
-            self.assertEqual(playback.return_value.stop.call_count, 2)
-            frame(37, other)
-            frame(42, other)
-            frame(64.99, other)
-            self.assertEqual(playback.call_count, 2)
-            frame(65, other)
-            self.assertEqual(playback.call_count, 3)
-            request.assert_called_with(self.client.arrival_audio, ['66'], screen_id=75)
-            announce.leave()
-            frame(100)
-            frame(104.99)
-            frame(105, routes=())
-            self.assertEqual(playback.call_count, 3)
-            frame(107, routes=('7',))
-            self.assertEqual(playback.call_count, 4)
+        def advance(seconds):
+            self.assertGreater(seconds, 0)
+            self.now += seconds
 
-    @patch.dict(os.environ, BITP_TTS='1')
-    @patch('modules.audio_manager.Playback')
-    def test_repeated_bus_pages_and_non_bus_gap(self, playback):
-        announce = Announcer()
-        self.addCleanup(announce.worker.shutdown)
+        def fetch(routes, screen_id):
+            return (screen_id, routes)
+
+        def play(wav):
+            self.starts.append((self.now, wav))
+            self.now += 8
+
+        for change in (patch.dict(os.environ, BITP_TTS='1'),
+                       patch('modules.audio_manager.threading.Thread.start'),
+                       patch('modules.audio_manager.time.monotonic', lambda: self.now),
+                       patch.object(announce.changed, 'wait', advance),
+                       patch.object(self.client, 'arrival_audio', fetch),
+                       patch('modules.audio_manager.play_wav', play)):
+            change.start()
+            self.addCleanup(change.stop)
+        return announce
+
+    def test_announcement_timing(self):
+        announce = self.announcement_clock()
+        first = info_manager.Screen('bus_station_arrival', ('1', '', '1'), 5, 1, 42)
+        second = info_manager.Screen('bus_station_arrival', ('2', '', '1'), 5, 1, 75)
+        third = info_manager.Screen('bus_station_arrival', ('3', '', '1'), 5, 1, 76)
+        train = info_manager.Screen('everline', ('Y120', 'Y121', 'Y122'), 20, 1, 77)
+
+        def play(wav):
+            self.starts.append((self.now, wav))
+            if len(self.starts) == 1:
+                self.assertEqual(self.now, 3)
+                self.now = 4
+                announce.tick(second, ['7'])
+                self.now = 8
+                with patch('bit_app.announcer', announce), patch.object(matrix_manager, 'matrix_pages'):
+                    BusInformationTerminal().show_screen(train, {})
+                self.now = 11
+            elif len(self.starts) == 2:
+                self.now += 6
+
+        def wait(seconds):
+            if self.now == 11:
+                self.now = 12
+                announce.tick(third, ['9'])
+                self.now = 16
+                announce.leave()
+                self.now = 19
+                announce.tick(second, ['7', '8'])
+                self.now = 24
+                announce.leave()
+            else:
+                self.now += seconds
+
+        with patch('modules.audio_manager.play_wav', play), patch.object(announce.changed, 'wait', wait):
+            announce.tick(first, ['66'])
+            announce._run()
+        self.assertEqual(self.starts, [(3, (42, ['66'])), (41, (75, ['7', '8'])), (77, (76, ['9']))])
+        self.assertIsNone(announce.worker)
+
+    def test_repeated_bus_pages_and_non_bus_gap(self):
+        announce = self.announcement_clock()
         app = BusInformationTerminal()
-        screen = info_manager.Screen('bus_station_arrival', ('1', '', '3'), 5, 3, 42)
+        screen = info_manager.Screen('bus_station_arrival', ('1', '', '3'), 2, 3, 42)
         text = info_manager.Screen('text', ('안내', '', ''), 2, 1, 43)
         data = {(bus_station.station, '1'): {'stationName': '고진역입구', 'mobileNo': '29454'},
                 (bus_station.arrivals, '1'): [dict(routeName='66', locationNo1=1, predictTime1=1)]}
-        audio = Future()
-        audio.set_result(b'wav')
-        playback.return_value.end = 14
-        now = 0
 
         def sleep(seconds):
-            nonlocal now
-            now += seconds
+            self.now += seconds
 
-        with (patch('bit_app.announcer', announce), patch('time.monotonic', lambda: now),
-              patch('time.sleep', sleep), patch.object(announce.worker, 'submit', return_value=audio)):
+        with patch('bit_app.announcer', announce), patch('time.sleep', sleep):
             app.show_screen(screen, data)
-            playback.assert_not_called()
-            app.show_screen(screen, data)
-            self.assertAlmostEqual(announce.last_start, 5)
             app.show_screen(text, {})
-            playback.return_value.stop.assert_called_once()
-            for _ in range(screen.repeats):
-                app.show_screen(screen, data)
-            playback.assert_called_once_with(b'wav')
-            self.assertAlmostEqual(now, 27)
+            self.assertFalse(announce.queue)
+            self.assertAlmostEqual(self.now, 4)
+            app.show_screen(screen, data)
+            app.show_screen(screen, data)
+            app.show_screen(text, {})
+            self.assertAlmostEqual(self.now, 10)
+        self.assertEqual(announce.queue[screen].ready_at, 7)
+        announce._run()
+        self.assertEqual(self.starts, [(10, (42, ['66']))])
 
-    @patch.dict(os.environ, BITP_TTS='1')
-    @patch('modules.audio_manager.Playback')
-    @patch('modules.audio_manager.time.monotonic')
-    def test_stale_speech_never_starts(self, now, playback):
-        announce = Announcer()
-        self.addCleanup(announce.worker.shutdown)
+    def test_repeating_announcements_continue_four_routes_at_a_time(self):
+        announce = self.announcement_clock()
+        screen = info_manager.Screen('bus_station_arrival', ('1', '', '1'), 100, 1, 42)
+
+        def play(wav):
+            self.starts.append((self.now, wav))
+            self.now += 8
+            if len(self.starts) >= 2:
+                announce.tick(screen, [])
+
+        with patch('modules.audio_manager.play_wav', play):
+            announce.tick(screen, ['1', '2', '3', '4', '5'])
+            announce._run()
+        self.assertEqual(self.starts, [(3, (42, ['1', '2', '3', '4'])), (41, (42, ['5']))])
+
+    def test_stale_speech_never_starts(self):
+        announce = self.announcement_clock()
         screen = info_manager.Screen('bus_station_arrival', ('1', '', '1'), 10, 1, 9)
-        late, obsolete, current = Future(), Future(), Future()
-        late.set_running_or_notify_cancel()
-        current.set_result(b'current')
-        with patch.object(announce.worker, 'submit', side_effect=[late, obsolete, current]):
-            now.return_value = 0
-            announce.tick(screen, ['66'])
-            now.return_value = 5
-            announce.tick(screen, ['66'])
+
+        def fetch(routes, screen_id):
+            self.assertEqual(self.now, 1)
             announce.leave()
-            late.set_result(b'late')
-            now.return_value = 7
+            return b'obsolete'
+
+        with patch.object(self.client, 'arrival_audio', fetch):
             announce.tick(screen, ['66'])
-            now.return_value = 11
-            announce.tick(screen, ['66'])
-            announce.tick(screen, [])
-            self.assertTrue(obsolete.cancelled())
-            playback.assert_not_called()
-            now.return_value = 12
-            announce.tick(screen, ['66-4'])
-            playback.assert_called_once_with(b'current')
+            announce._run()
+        self.assertFalse(self.starts)
+        announce.tick(screen, ['7'])
+        self.now = 5
+        announce.leave()
+        self.assertIn(screen, announce.queue)
+        announce.reset()
+        announce._run()
+        self.assertFalse(self.starts)
 
     @patch('bit_app.announcer.tick')
     @patch('time.sleep')

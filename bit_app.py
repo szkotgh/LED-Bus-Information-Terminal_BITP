@@ -26,7 +26,7 @@ class BusInformationTerminal:
         try:
             self.show_main_content()
         finally:
-            announcer.leave()
+            announcer.reset()
 
     def init_internet_test_page(self):
         # if internet not connected
@@ -48,7 +48,7 @@ class BusInformationTerminal:
                 pass
             finally:
                 matrix_manager.screen_interrupt = None
-            announcer.leave()
+            announcer.reset()
             self.arrival_tickers.clear()
             matrix_manager.matrix_pages.text_page(
                 ["화면 정보가 변경되었습니다.", "갱신을 시작합니다."], 5, 0, _status_prt=False)
@@ -58,7 +58,7 @@ class BusInformationTerminal:
     def play_cycle(self, feed):
         screens = feed.screens
         if not screens:
-            announcer.leave()
+            announcer.reset()
             matrix_manager.matrix_pages.text_page(feed.message, 2, 0, _status_prt=False)
         for screen in screens:
             for _ in range(screen.repeats):

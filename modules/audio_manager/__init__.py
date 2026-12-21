@@ -1,5 +1,5 @@
 """Audio playback and BITMS-supplied Korean arrival announcements."""
-from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import io
 import logging
 import os
@@ -14,51 +14,42 @@ from modules import info_manager
 
 
 class Playback:
-    """Keep the WAV alive for asynchronous playback and stop it on screen changes."""
+    """Expose the current WAV to screen viewers while the audio device plays it."""
     current = None
 
     def __init__(self, wav):
-        with wave.open(io.BytesIO(wav)) as source:
-            duration = source.getnframes() / source.getframerate()
-        if os.name == 'nt':
-            import ctypes
-            import winsound
-            self.buffer = ctypes.create_string_buffer(wav)
-            self.play_sound = ctypes.windll.winmm.PlaySoundW
-            flags = winsound.SND_MEMORY | winsound.SND_ASYNC | winsound.SND_NODEFAULT
-            if not self.play_sound(self.buffer, None, flags):
-                raise OSError('Windows 오디오 재생 실패')
-        else:
-            with tempfile.TemporaryFile() as audio:
-                audio.write(wav)
-                audio.seek(0)
-                self.process = subprocess.Popen(['aplay', '-q'], stdin=audio)
-        self.started = time.monotonic()
-        self.end = self.started + duration + 0.1
         self.wav = wav
+        with wave.open(io.BytesIO(wav)) as source:
+            self.duration = source.getnframes() / source.getframerate()
+
+    def _started(self):
+        self.started = time.monotonic()
+        self.end = self.started + self.duration + 0.1
         Playback.current = self
 
-    def stop(self):
-        if Playback.current is self:
-            Playback.current = None
-        if os.name == 'nt':
-            self.play_sound(None, None, 0)
-        elif self.process.poll() is None:
-            self.process.terminate()
-            try:
-                self.process.wait(timeout=0.2)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
+    def play(self):
+        # Block only the speech worker. Device completion sets the cooldown,
+        # even when no bus frames are being drawn.
+        try:
+            if os.name == 'nt':
+                import winsound
+                self._started()
+                winsound.PlaySound(self.wav, winsound.SND_MEMORY | winsound.SND_NODEFAULT)
+            else:
+                with tempfile.TemporaryFile() as audio:
+                    audio.write(self.wav)
+                    audio.seek(0)
+                    with subprocess.Popen(['aplay', '-q'], stdin=audio) as self.process:
+                        self._started()
+                        if self.process.wait():
+                            raise subprocess.CalledProcessError(self.process.returncode, 'aplay')
+        finally:
+            if Playback.current is self:
+                Playback.current = None
 
 
 def play_wav(wav):
-    """Manual one-off speaker test."""
-    playback = Playback(wav)
-    try:
-        time.sleep(max(0, playback.end - time.monotonic()))
-    finally:
-        playback.stop()
+    Playback(wav).play()
 
 
 def arriving_routes(rows):
@@ -70,63 +61,109 @@ def arriving_routes(rows):
     return names
 
 
+@dataclass
+class Announcement:
+    routes: list
+    ready_at: float
+    offset: int = 0
+
+
 class Announcer:
-    FIRST_DELAY = 5
+    FIRST_DELAY = 3
     INTERVAL = 30
+    PREFETCH = 2
 
     def __init__(self):
-        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='BITP-TTS')
+        self.changed = threading.Condition()
+        self.worker = None
         self.screen = None
-        self.last_start = float('-inf')
-        self.pending = None
-        self.playing = None
         self.routes = []
-
-    def discard_request(self):
-        if self.pending is not None:
-            self.pending.cancel()
-            self.pending = None
+        self.queue = {}  # FIFO, with at most one waiting announcement per screen.
+        self.next_allowed = 0
 
     def leave(self):
-        self.screen = None
-        self.discard_request()
-        if self.playing is not None:
-            self.playing.stop()
-            self.playing = None
+        """Keep eligible requests across pages. Discard only an unfinished countdown."""
+        with self.changed:
+            item = self.queue.get(self.screen)
+            if item and time.monotonic() < item.ready_at:
+                del self.queue[self.screen]
+                self.changed.notify()
+            self.screen = None
+            self.routes = []
+
+    def reset(self):
+        """Do not start queued announcements from a replaced playlist."""
+        with self.changed:
+            self.screen = None
+            self.routes = []
+            self.queue.clear()
+            self.changed.notify()
 
     def tick(self, screen, routes):
-        """Called after an actual bus frame. Only the display thread may start audio."""
-        now = time.monotonic()
-        if self.screen != screen:
-            self.leave()
-            self.screen = screen
-            self.due = max(now + self.FIRST_DELAY, self.last_start + self.INTERVAL)
-            self.offset = 0
-        if self.routes != routes:
-            self.discard_request()
-            self.routes = routes
-            self.offset = 0
-        if self.playing is not None and (now >= self.playing.end or not routes):
-            self.playing.stop()
-            self.playing = None
-        if not routes or self.playing is not None or os.getenv('BITP_TTS', '1') == '0':
+        """A repeated frame does not restart the delay or add another request."""
+        if self.screen == screen and self.routes == routes:
             return
-        if self.pending is None and now >= self.due - 2:
-            # Fetch off-thread just before the deadline. A late response cannot play on another screen.
-            self.pending = self.worker.submit(info_manager.service.client.arrival_audio,
-                                              routes[self.offset:self.offset + 4], screen_id=screen.id)
-        if now < self.due or self.pending is None or not self.pending.done():
-            return
-        pending, self.pending = self.pending, None
+        with self.changed:
+            if self.screen != screen:
+                self.leave()
+                self.screen = screen
+                self.first_due = time.monotonic() + self.FIRST_DELAY
+            self.routes = list(routes)
+            if not routes or os.getenv('BITP_TTS', '1') == '0':
+                self.queue.pop(screen, None)
+            else:
+                previous = self.queue.get(screen)
+                if not previous or previous.routes != self.routes:
+                    due = previous.ready_at if previous else self.first_due
+                    self.queue[screen] = Announcement(self.routes, due)
+                if self.worker is None:
+                    self.worker = threading.Thread(target=self._run, name='BITP-TTS', daemon=True)
+                    self.worker.start()
+            self.changed.notify()
+
+    def _run(self):
+        while True:
+            with self.changed:
+                if not self.queue:
+                    self.worker = None
+                    return
+                screen, item = next(iter(self.queue.items()))
+                due = max(item.ready_at, self.next_allowed)
+                wait = due - self.PREFETCH - time.monotonic()
+                if wait > 0:
+                    self.changed.wait(wait)
+                    continue
+            self._announce(screen, item, due)
+
+    def _announce(self, screen, item, due):
+        # Fetch outside the lock, then recheck identity to reject stale replies.
         try:
-            self.playing = Playback(pending.result())
+            wav = info_manager.service.client.arrival_audio(
+                item.routes[item.offset:item.offset + 4], screen_id=screen.id)
+            with self.changed:
+                while self.queue.get(screen) is item:
+                    wait = due - time.monotonic()
+                    if wait <= 0:
+                        del self.queue[screen]
+                        break
+                    self.changed.wait(wait)
+                else:
+                    return
+            play_wav(wav)
         except Exception as error:
             logging.warning("버스 도착 안내 음성 재생 실패: %s", error)
-            self.due = now + self.FIRST_DELAY
+            with self.changed:
+                if self.queue.get(screen) is item:
+                    del self.queue[screen]
+                if self.screen == screen and self.routes == item.routes and screen not in self.queue:
+                    self.queue[screen] = Announcement(item.routes, time.monotonic() + self.FIRST_DELAY, item.offset)
             return
-        self.last_start = time.monotonic()
-        self.due = self.last_start + self.INTERVAL
-        self.offset = self.offset + 4 if self.offset + 4 < len(routes) else 0
+
+        self.next_allowed = time.monotonic() + self.INTERVAL
+        with self.changed:
+            if self.screen == screen and self.routes == item.routes and screen not in self.queue:
+                offset = item.offset + 4 if item.offset + 4 < len(item.routes) else 0
+                self.queue[screen] = Announcement(item.routes, self.next_allowed, offset)
 
 
 announcer = Announcer()
@@ -194,7 +231,7 @@ class AudioManager:
             audio_channel.play(sound)
 
             while audio_channel.get_busy():
-                if self.is_notificating or announcer.playing is not None:
+                if self.is_notificating or Playback.current is not None:
                     audio_channel.set_volume(self.notificating_audio_volume)
                 else:
                     audio_channel.set_volume(self.audio_volume)
