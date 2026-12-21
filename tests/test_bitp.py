@@ -33,6 +33,14 @@ class TerminalTests(unittest.TestCase):
             call.init_test_internet_connected_page(3), call.start_page(15)
         ])
 
+    def test_boot_message_fits_the_led_panel_with_countdown(self):
+        with patch.object(matrix_manager.matrix_pages, 'text_page') as render:
+            matrix_manager.matrix_pages.start_page(15)
+        lines = [entry.args[0][0] for entry in render.call_args_list]
+        self.assertEqual(lines[0], '초기화 중. 잠시만 기다리세요 . . . (14s)')
+        self.assertIn('초기화 중. 잠시만 기다리세요 . . . (4.9s)', lines)
+        self.assertTrue(all(config.SCD4_FONT_12.getlength(line) <= 223 for line in lines))
+
     def test_virtual_panel(self):
         with patch('time.sleep'):
             matrix_manager.matrix_pages.test_page(2, 0)

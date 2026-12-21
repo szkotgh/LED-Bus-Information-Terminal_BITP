@@ -4,10 +4,19 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from modules.live import FRAME_INTERVAL, PREVIEW, Preview
+from modules.live import FRAME_INTERVAL, PREVIEW, Preview, measure_server_ping
 
 
 class PreviewTests(unittest.TestCase):
+    @patch('modules.live.monotonic', side_effect=[10, 10.01234, 11])
+    def test_terminal_ping_uses_display_round_trip(self, _clock):
+        from socketio.exceptions import TimeoutError
+        socket = Mock()
+        socket.call.side_effect = [True, TimeoutError()]
+        self.assertEqual(measure_server_ping(socket), 12.3)
+        socket.call.assert_called_once_with('terminal_ping', namespace=PREVIEW, timeout=4)
+        self.assertIs(measure_server_ping(socket), False)
+
     @patch('modules.live.monotonic')
     def test_only_changed_pixels_while_viewing(self, clock):
         clock.return_value = 0

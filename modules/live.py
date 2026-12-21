@@ -11,6 +11,17 @@ PREVIEW = '/terminal/livescreen'
 FRAME_INTERVAL = 1 / 30
 
 
+def measure_server_ping(socket):
+    """Time a single round trip on the display connection, even on a still frame."""
+    start = monotonic()
+    try:
+        if socket.call('terminal_ping', namespace=PREVIEW, timeout=4) is True:
+            return round((monotonic() - start) * 1000, 1)
+    except (socketio.exceptions.SocketIOError, OSError):
+        pass
+    return False
+
+
 class Preview:
     """Each subscription starts with a fresh frame, even on a static screen."""
 
@@ -68,6 +79,7 @@ class Live:
             preview = Preview()
             socket.on('reload_screens', self.feed.request_reload, namespace='/terminal')
             socket.on('preview', preview.request, namespace=PREVIEW)
+            socket.on('latency_probe', lambda client=socket: measure_server_ping(client), namespace=PREVIEW)
             try:
                 socket.connect(self.client.url, headers=self.client.headers,
                                auth={'role': 'display'}, namespaces=['/terminal', PREVIEW], wait_timeout=5)

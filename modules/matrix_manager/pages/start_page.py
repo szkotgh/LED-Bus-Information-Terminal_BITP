@@ -11,7 +11,7 @@ def show_start_page(_show_sec: int = 10, _status_prt: bool = False):
             
         matrix_manager.matrix_pages.text_page(
             [
-                f"BIT 부팅 중. 기다리십시오 . . . ({sec_str}s)",
+                f"초기화 중. 잠시만 기다리세요 . . . ({sec_str}s)",
                 f"",
                 f"LAN={info_manager.service.network.lan_ip}",
                 f"WAN={info_manager.service.network.wan_ip}",
